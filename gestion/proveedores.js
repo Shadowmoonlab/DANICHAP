@@ -2,10 +2,10 @@
 import {
   $, h, icon, vacio, db, toast, money, fecha, estado, DIAS, cargarProveedores, openModal, closeModal, confirmar,
   registrarVista, cargarSheetJS, unaVez, leerTextoPdf, mesListaDe, bloquearModal, errorAmigable, linkWhatsApp,
-} from './core.js?v=48';
-import { parsearLibro, filasDePdf, aFilasDePrecio, mesDeLista, mesCorto, separarPreciosRaros } from './listas.js?v=48';
-import { numeroAR } from './texto.js?v=48';
-import { estadoPrecios } from './robots.js?v=48';
+} from './core.js?v=49';
+import { parsearLibro, filasDePdf, aFilasDePrecio, mesDeLista, mesCorto, separarPreciosRaros } from './listas.js?v=49';
+import { numeroAR } from './texto.js?v=49';
+import { estadoPrecios } from './robots.js?v=49';
 
 const MONEDAS = { ARS: 'Pesos', USD: 'Dólares', EUR: 'Euros' };
 // Qué precio de su lista viene en la factura (docs/gestion-v20.sql): lo usa Recepción → Cargar a mano

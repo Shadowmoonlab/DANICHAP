@@ -936,6 +936,160 @@ def cc_celular(page):
     return "lista, detalle y pago entran en 390px; cuenta limpia"
 
 
+# ── Facturas del resumen del proveedor que no están cargadas, factura por total y plazo sugerido (gestion/cuentas.js) ──
+# Proveedor del seed sin compras; el resumen que leen los robots se simula (datos inventados) interceptando la consulta.
+SC = {"prov": "tytsa", "nombre": "TyT"}
+SC_RESUMEN = [{"fecha_lectura": "2026-12-01T09:00:00Z", "saldo_segun_proveedor": 222600, "detalle": [
+    {"comprobante": "FC A 0003-00000501", "tipo": "FC A", "numero": "0003-00000501", "fecha": "2026-11-03", "vence": "2026-12-03", "total": 121000, "saldo": 121000},
+    {"comprobante": "FC A 0003-00000502", "tipo": "FC A", "numero": "0003-00000502", "fecha": "2026-11-10", "vence": "2026-12-10", "total": 72600, "saldo": 72600},
+    {"comprobante": "NC A 0003-00000040", "tipo": "NC A", "numero": "0003-00000040", "fecha": "2026-11-12", "vence": "2026-11-12", "total": 12100, "saldo": -12100},
+    {"comprobante": "FC A 0003-00000503", "tipo": "FC A", "numero": "0003-00000503", "fecha": "2026-11-20", "vence": "2026-12-20", "total": 41100, "saldo": 41100}]}]
+
+
+def sc_resumen(route):
+    datos = SC_RESUMEN if f"proveedor=eq.{SC['prov']}" in route.request.url else []
+    route.fulfill(status=200, content_type="application/json", body=json.dumps(datos))
+
+
+def sc_limpiar(page):
+    """Saca lo que dejó esta prueba en la cuenta de TyT (también si una corrida anterior se cortó)."""
+    page.evaluate("""async p => {
+        const notas = (await _supabase.from('notas_proveedor').select('id').eq('proveedor', p).like('motivo', '%del resumen del proveedor').eq('anulado', false)).data || [];
+        for (const x of notas) await _supabase.rpc('anular_nota_proveedor', { p_id: x.id });
+        const recs = (await _supabase.from('recepciones').select('id').eq('proveedor', p).or('nro_comprobante.like.*0003-*,nro_comprobante.like.SC*,nro_comprobante.is.null')).data || [];
+        for (const x of recs) await _supabase.rpc('anular_recepcion', { p_id: x.id });
+        await _supabase.from('proveedores').update({ plazo_dias: null }).eq('slug', p);
+    }""", SC["prov"])
+
+
+def sc_abrir(page):
+    vista(page, "cuentas")
+    fila = page.locator(f".cc-fila[data-proveedor='{SC['prov']}']").first
+    expect(page.locator(".cc-fila").first).to_be_visible(timeout=8000)
+    if not fila.is_visible():
+        page.click(".cc-sin-saldo summary")
+    fila.click()
+    expect(page.locator("#cc-detalle h3").first).to_have_text(re.compile(SC["nombre"], re.I), timeout=8000)
+
+
+def sc_recs(page, nro):
+    return page.evaluate("async ([p, n]) => (await _supabase.from('recepciones').select('id, total, fecha, recepcion_items(accion, producto_id, cantidad)').eq('proveedor', p).eq('nro_comprobante', n)).data", [SC["prov"], nro])
+
+
+def sc_productos(page):
+    return page.evaluate("async () => (await _supabase.from('productos').select('id', { count: 'exact', head: true })).count")
+
+
+def sc_toast(page, texto):
+    expect(page.locator("#toast-container *").filter(has_text=texto).first).to_be_visible(timeout=8000)
+    limpiar_avisos(page)
+
+
+@paso("Cuentas corrientes: 'Facturas que el proveedor tiene y vos no cargaste' (una, todas, sin repetir) y nota de crédito del resumen")
+def sc_facturas(page):
+    page.goto(f"{BASE}/gestion.html")
+    page.wait_for_load_state("networkidle")
+    page.route("**/rest/v1/resumenes_proveedor*", sc_resumen)
+    sc_limpiar(page)
+    productos = sc_productos(page)
+    sc_abrir(page)
+    facturas = page.locator("#cc-sc-facturas li")
+    expect(facturas).to_have_count(3)
+    expect(page.locator("#cc-sc-notas li")).to_have_count(1)
+    expect(page.locator("#cc-sc-todas")).to_contain_text("3 facturas")
+    page.screenshot(path=str(CAPTURAS / "cuentas_facturas_sin_cargar.png"), full_page=True)
+    # Una sola: queda como compra con su número, fecha y total, y un renglón que no toca el stock
+    facturas.filter(has_text="0003-00000501").locator("button").click()
+    expect(page.locator("#modal-title")).to_contain_text("Cargar como compra")
+    page.click("#modal-foot button:has-text('Sí, cargar')")
+    sc_toast(page, "1 factura cargada")
+    r = sc_recs(page, "FC A 0003-00000501")
+    assert len(r) == 1 and float(r[0]["total"]) == 121000 and r[0]["fecha"] == "2026-11-03", f"compra guardada: {r}"
+    assert all(it["accion"] == "solo" and it["producto_id"] is None for it in r[0]["recepcion_items"]), f"renglones: {r[0]['recepcion_items']}"
+    expect(facturas).to_have_count(2)
+    expect(page.locator("#cc-movs tr.cc-compra", has_text="0003-00000501")).to_be_visible()
+    # Otra pestaña carga la 502 mientras esta sigue mostrándola: "Cargar todas" no la repite
+    page.evaluate("""async p => _supabase.rpc('confirmar_recepcion', { p: { proveedor: p, nro_comprobante: '0003-00000502', fecha: '2026-11-10', total: 72600,
+        origen: 'manual', items: [{ descripcion: 'Otra pestaña', cantidad: 1, costo_unit: 72600, accion: 'solo' }] } })""", SC["prov"])
+    page.click("#cc-sc-todas")
+    page.click("#modal-foot button:has-text('Sí, cargar')")
+    sc_toast(page, "1 ya estaba cargada")
+    assert len(sc_recs(page, "FC A 0003-00000502")) == 0, "se repitió la 0003-00000502"
+    assert len(sc_recs(page, "FC A 0003-00000503")) == 1, "no se cargó la 0003-00000503"
+    expect(page.locator("#cc-sc-facturas")).to_have_count(0)
+    # La nota de crédito del resumen baja el saldo
+    page.locator("#cc-sc-notas button").click()
+    page.click("#modal-foot button:has-text('Sí, cargar')")
+    sc_toast(page, "1 nota cargada")
+    expect(page.locator("#cc-sin-cargar-ok")).to_be_visible(timeout=8000)
+    saldo = float(page.evaluate("async p => (await _supabase.rpc('cc_proveedores', {})).data.find(x => x.proveedor === p).saldo", SC["prov"]))
+    assert saldo == 121000 + 72600 + 41100 - 12100, f"saldo: {saldo}"
+    expect(page.locator("#cc-resumen-saldos")).to_contain_text("Diferencia $ 0")
+    assert sc_productos(page) == productos, "cambió la cantidad de productos"
+    return f"3 facturas + 1 nota → saldo $ {pesos(saldo)} igual al del proveedor; la cargada en otra pestaña no se repitió"
+
+
+@paso("Cuentas corrientes: 'Según su resumen, el plazo es 30 días' → Aplicar guarda el plazo")
+def sc_plazo(page):
+    expect(page.locator("#cc-plazo-sugerido")).to_contain_text("30 días")
+    page.click("#cc-plazo-aplicar")
+    expect(page.locator(".cc-plazo")).to_contain_text("Plazo de pago: 30 días", timeout=8000)
+    expect(page.locator("#cc-plazo-sugerido")).to_have_count(0)
+    plazo = page.evaluate("async p => (await _supabase.from('proveedores').select('plazo_dias').eq('slug', p)).data[0].plazo_dias", SC["prov"])
+    assert plazo == 30, f"plazo guardado: {plazo}"
+    return "plazo 30 días guardado"
+
+
+@paso("Cuentas corrientes: 'Agregar factura por total' (sin renglones), sin repetir el número")
+def sc_por_total(page):
+    def abrir_y_escribir(total, nro):
+        page.click("#cc-factura-total")
+        expect(page.locator("#modal-title")).to_contain_text("Factura de")
+        page.locator("#modal-body input[aria-label='Total de la factura con IVA']").click()
+        page.keyboard.type(total)
+        page.fill("#modal-body input[aria-label='Número de factura']", nro)
+        page.click("#modal-foot button:has-text('Guardar factura')")
+    antes = float(page.evaluate("async p => (await _supabase.rpc('cc_proveedores', {})).data.find(x => x.proveedor === p).saldo", SC["prov"]))
+    abrir_y_escribir("50.000", "SC-0001-00009999")
+    sc_toast(page, "Factura de $ 50.000 cargada")
+    r = sc_recs(page, "SC-0001-00009999")
+    assert len(r) == 1 and float(r[0]["total"]) == 50000 and r[0]["recepcion_items"][0]["accion"] == "solo", f"guardada: {r}"
+    expect(page.locator("#cc-saldo")).to_contain_text(pesos(antes + 50000))
+    # El mismo número escrito distinto no entra dos veces
+    abrir_y_escribir("50.000", "SC 1-9999")
+    sc_toast(page, "ya está cargada")
+    page.keyboard.press("Escape")
+    assert len(page.evaluate("async p => (await _supabase.from('recepciones').select('id').eq('proveedor', p).like('nro_comprobante', 'SC%')).data", SC["prov"])) == 1, "se repitió la factura"
+    # Sin número y mismo total del mismo día: avisa; con un segundo Guardar se carga igual
+    abrir_y_escribir("50.000", "")
+    expect(page.locator("#cc-ft-aviso")).to_be_visible()
+    page.click("#modal-foot button:has-text('Guardar factura')")
+    sc_toast(page, "Factura de $ 50.000 cargada")
+    final = float(page.evaluate("async p => (await _supabase.rpc('cc_proveedores', {})).data.find(x => x.proveedor === p).saldo", SC["prov"]))
+    assert final == antes + 100000, f"saldo {final}, esperado {antes + 100000}"
+    return f"saldo $ {pesos(antes)} → $ {pesos(final)}; el número repetido se frenó; sin número avisó antes"
+
+
+@paso("Cuentas corrientes: facturas sin cargar en el celular (390px) y limpieza de la prueba")
+def sc_celular(page):
+    page.set_viewport_size({"width": 390, "height": 844})
+    try:
+        sc_limpiar(page)
+        sc_abrir(page)
+        expect(page.locator("#cc-sc-facturas li")).to_have_count(3)
+        page.wait_for_timeout(300)
+        ancho = page.evaluate("document.documentElement.scrollWidth")
+        page.screenshot(path=str(CAPTURAS / "celular_cuentas_facturas_sin_cargar.png"), full_page=True)
+    finally:
+        page.set_viewport_size({"width": 1366, "height": 900})
+        sc_limpiar(page)
+        page.unroute("**/rest/v1/resumenes_proveedor*", sc_resumen)
+    saldo = float(page.evaluate("async p => (await _supabase.rpc('cc_proveedores', {})).data.find(x => x.proveedor === p).saldo", SC["prov"]))
+    assert ancho <= 395, f"se corre de costado ({ancho}px)"
+    assert saldo == 0, f"la cuenta de prueba quedó en {saldo}"
+    return "entra en 390px; cuenta de prueba limpia"
+
+
 @paso("Celular: Buscar y vender y Proveedores sin correrse de costado")
 def celular(page):
     page.set_viewport_size({"width": 390, "height": 844})
@@ -961,7 +1115,8 @@ def main():
         for f in (entrar, francar, gomez, liqui, reposiciones, mello, joel_dolares, cotizacion, busqueda, filtros, ganancia, a_mano, tipeo, resaltado,
                   gasto_miles, caja_miles, corregir_carga, ventas_mil, comparar_barato, cobrar_lento, admin_xss,
                   cc_compra, cc_pago, cc_nota, cc_libro, cc_anular, cc_vencido, caja_corte, caja_cierre_proveedor, recepcion_contado, recepcion_enter_contado,
-                  recepcion_dm_lista, recepcion_iva, recepcion_ia_total, cc_sin_null, cc_celular, celular):
+                  recepcion_dm_lista, recepcion_iva, recepcion_ia_total, cc_sin_null, cc_celular,
+                  sc_facturas, sc_plazo, sc_por_total, sc_celular, celular):
             f(page)
         b.close()
     ok = sum(1 for _, bien, _ in resultados if bien)

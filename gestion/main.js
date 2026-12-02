@@ -1,16 +1,16 @@
 // gestion/main.js — Entrada del panel: acceso solo admin, pestañas, atajos de teclado e inicio de módulos.
 import {
   $, closeModal, modalAbierto, mostrarVista, vistaActual, cargarConfig, cargarProveedores, actualizarBadgeRepo,
-} from './core.js?v=48';
-import { iniciarMostrador, limpiarBusqueda } from './mostrador.js?v=48';
-import { iniciarReposicion } from './reposicion.js?v=48';
-import { iniciarRecepcion } from './recepcion.js?v=48';
-import { iniciarVentas } from './ventas.js?v=48';
-import { iniciarLibro } from './libro.js?v=48';
-import { iniciarClientes, cargarClientes } from './clientes.js?v=48';
-import { iniciarProveedores } from './proveedores.js?v=48';
-import { iniciarCuentas } from './cuentas.js?v=48';
-import { iniciarAjustes } from './ajustes.js?v=48';
+} from './core.js?v=49';
+import { iniciarMostrador, limpiarBusqueda } from './mostrador.js?v=49';
+import { iniciarReposicion } from './reposicion.js?v=49';
+import { iniciarRecepcion } from './recepcion.js?v=49';
+import { iniciarVentas } from './ventas.js?v=49';
+import { iniciarLibro } from './libro.js?v=49';
+import { iniciarClientes, cargarClientes } from './clientes.js?v=49';
+import { iniciarProveedores } from './proveedores.js?v=49';
+import { iniciarCuentas } from './cuentas.js?v=49';
+import { iniciarAjustes } from './ajustes.js?v=49';
 
 const VISTAS = ['mostrador', 'reposicion', 'recepcion', 'ventas', 'libro', 'clientes', 'proveedores', 'cuentas', 'ajustes'];
 

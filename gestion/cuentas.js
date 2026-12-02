@@ -5,9 +5,12 @@
 import {
   $, h, icon, vacio, db, toast, money, fechaCorta, hoyISO, openModal, closeModal, confirmar, registrarVista, unaVez,
   errorAmigable, estado, linkWhatsApp, proveedor,
-} from './core.js?v=48';
-import { numeroAR } from './texto.js?v=48';
-import { repartirPago, ordenarCuentas, totalAdeudado, diasVencido, textoResumen, compararResumen, tituloMovimiento } from './cuentas-calc.js?v=48';
+} from './core.js?v=49';
+import { numeroAR } from './texto.js?v=49';
+import {
+  repartirPago, ordenarCuentas, totalAdeudado, diasVencido, textoResumen, compararResumen, tituloMovimiento,
+  sinCargar, plazoSugerido, mismoNumero, importeDoc, compraPorTotal, compraDesdeResumen, notaDesdeResumen,
+} from './cuentas-calc.js?v=49';
 
 const MEDIOS = { efectivo: 'Efectivo', transferencia: 'Transferencia', cheque: 'Cheque', echeq: 'Echeq' };
 const TRAMOS = [['vencido_30', 'vencido 1 a 30 días', 'chip-amber'], ['vencido_60', 'vencido 31 a 60 días', 'chip-vencido'],
@@ -74,6 +77,12 @@ async function verDetalle(f) {
     ultimoResumen(f.proveedor),
   ]);
   if (error) return toast(mensaje(error, 'No se pudieron traer los movimientos'), 'error');
+  // Con resumen del proveedor: qué comprobantes suyos no están cargados (si falla la consulta se avisa en el bloque)
+  let faltan = null;
+  if (resumen) {
+    try { faltan = sinCargar({ docs: resumen.detalle, ...(await sistemaDe(f.proveedor, resumen.detalle)) }); }
+    catch (e) { console.warn('[gestion] facturas sin cargar:', e?.message); faltan = { error: e }; }
+  }
   if (cc.actual !== f.proveedor) return;   // tocó otro mientras cargaba
   cc.movimientos = data || [];
   $('cc-lista').classList.add('hidden');
@@ -85,6 +94,7 @@ async function verDetalle(f) {
   const texto = textoResumen({ negocio: estado.config.nombre_negocio || 'DANICHAP', proveedor: f.nombre, saldo: Number(f.saldo), hoy: hoyISO(),
     remitos: impagos });
   const saldo = Number(f.saldo);
+  const sugerido = plazoSugerido(resumen?.detalle);
   // filter(Boolean): replaceChildren escribe "null" si el bloque del resumen o el botón de anulados no van
   det.replaceChildren(...[
     h('button', { class: 'btn btn-sm cc-volver', onclick: () => { cc.actual = null; cargar(); } }, icon('arrow_back'), 'Todos los proveedores'),
@@ -101,13 +111,18 @@ async function verDetalle(f) {
       h('div', { class: 'cc-plazo' },
         icon('event'),
         h('span', {}, f.plazo_dias == null ? 'Sin plazo de pago (nunca figura vencido)' : `Plazo de pago: ${f.plazo_dias} días`),
-        h('button', { class: 'btn btn-sm', id: 'cc-plazo', onclick: () => editarPlazo(f) }, icon('edit'), 'Cambiar plazo')),
+        h('button', { class: 'btn btn-sm', id: 'cc-plazo', onclick: () => editarPlazo(f) }, icon('edit'), 'Cambiar plazo'),
+        sugerido != null && sugerido !== f.plazo_dias ? h('span', { class: 'cc-plazo-sugerido', id: 'cc-plazo-sugerido' },
+          `Según su resumen, el plazo es ${sugerido} días`,
+          h('button', { class: 'btn btn-sm btn-primary', id: 'cc-plazo-aplicar', onclick: unaVez(() => guardarPlazo(f, sugerido)) }, icon('check'), 'Aplicar')) : null),
       h('div', { class: 'cc-acciones' },
         h('button', { class: 'btn btn-green btn-lg', id: 'cc-pagar', onclick: () => registrarPago(f) }, icon('payments'), 'Registrar pago'),
         h('button', { class: 'btn btn-lg', id: 'cc-nota', onclick: () => registrarNota(f) }, icon('receipt'), 'Nota de crédito / débito'),
+        h('button', { class: 'btn btn-lg', id: 'cc-factura-total', onclick: () => facturaPorTotal(f) }, icon('post_add'), 'Agregar factura por total'),
         h('a', { class: 'btn btn-lg', id: 'cc-whatsapp', href: linkWhatsApp(proveedor(f.proveedor)?.whatsapp, texto), target: '_blank', rel: 'noopener' },
           icon('chat'), 'Resumen por WhatsApp'))),
     bloqueResumen(resumen, saldo, impagos),
+    resumen ? bloqueSinCargar(f, resumen, faltan) : null,
     h('h3', { class: 'sub-title' }, 'Movimientos'),
     h('div', { class: 'card tbl-wrap' }, h('table', { class: 'tbl cc-tbl' },
       h('thead', {}, h('tr', {}, h('th', {}, 'Fecha'), h('th', {}, 'Qué'), h('th', { class: 'right' }, 'Importe'), h('th', { class: 'right' }, 'Saldo'))),
@@ -150,6 +165,108 @@ function bloqueResumen(r, saldoSistema, impagos) {
         h('b', { class: 'num' }, money(x.pendiente)))))) : null);
 }
 
+/* ── Lo que el proveedor tiene y el sistema no (facturas y notas de crédito del último resumen) ── */
+/**
+ * Compras del proveedor y sus notas de crédito vigentes: con eso se ve qué falta cargar. Si falla, tira el error.
+ * Con docs (los del resumen) se traen solo las de 60 días antes del comprobante más viejo en adelante: la base devuelve
+ * hasta 1000 filas por consulta y un proveedor de años de compras se cortaba (y lo viejo parecía sin cargar).
+ */
+async function sistemaDe(prov, docs = []) {
+  const fechas = (Array.isArray(docs) ? docs : []).map(d => d?.fecha).filter(x => /^\d{4}-\d{2}-\d{2}/.test(String(x ?? ''))).sort();
+  const desde = fechas.length ? new Date(new Date(`${String(fechas[0]).slice(0, 10)}T12:00:00`).getTime() - 60 * 864e5).toISOString().slice(0, 10) : null;
+  let compras = db.from('recepciones').select('id, nro_comprobante, fecha, total').eq('proveedor', prov);
+  let notas = db.from('notas_proveedor').select('id, motivo, fecha, monto').eq('proveedor', prov).eq('tipo', 'credito').eq('anulado', false);
+  if (desde) { compras = compras.or(`fecha.gte.${desde},fecha.is.null`); notas = notas.gte('fecha', desde); }
+  [compras, notas] = await Promise.all([compras, notas]);
+  if (compras.error || notas.error) throw compras.error || notas.error;
+  return { compras: compras.data || [], notas: notas.data || [] };
+}
+
+const nombreDoc = d => d.comprobante || d.numero || 'Comprobante sin número';
+
+function bloqueSinCargar(f, r, faltan) {
+  const marco = (...hijos) => h('div', { class: 'card card-pad cc-resumen cc-sin-cargar', id: 'cc-sin-cargar' }, ...hijos);
+  if (!faltan || faltan.error) {
+    return marco(h('p', { class: 'egreso' }, 'No se pudo revisar qué facturas del resumen te faltan cargar. Volvé a entrar en un rato.'));
+  }
+  const { facturas, notas, descartados } = faltan;
+  const ilegibles = descartados ? h('p', { class: 'egreso', id: 'cc-sc-ilegibles' },
+    `${descartados} ${descartados === 1 ? 'comprobante del resumen no se pudo leer (no trae el importe)' : 'comprobantes del resumen no se pudieron leer (no traen el importe)'}: revisalos en la página del proveedor.`) : null;
+  if (!facturas.length && !notas.length) {
+    return marco(ilegibles ?? h('p', { class: 'cc-resumen-ok', id: 'cc-sin-cargar-ok' }, icon('task_alt'), ' Todas las facturas impagas del resumen ya están cargadas en tu sistema.'));
+  }
+  const totalFacturas = facturas.reduce((s, d) => s + importeDoc(d), 0);
+  const fila = (d, boton) => {
+    const usado = importeDoc(d) - Math.abs(Number(d.saldo));   // factura con un pago parcial, o nota ya usada en parte
+    const nota = Number(d.saldo) < 0;
+    return h('li', { class: 'cc-sc-fila' },
+      h('span', { class: 'cc-sc-nombre' }, h('b', {}, nombreDoc(d)), d.fecha ? h('span', { class: 'muted' }, ` · ${fechaCorta(d.fecha)}`) : null,
+        usado >= 1 ? h('span', { class: 'cc-sc-pagado muted' }, nota
+          ? `El proveedor dice que ya se usaron ${money(usado)} de esta nota: queda a favor ${money(-d.saldo)}.`
+          : `El proveedor dice que ya le pagaste ${money(usado)}: cargalo con Registrar pago.`) : null,
+        d.fecha ? null : h('span', { class: 'cc-sc-pagado egreso' }, 'El resumen no trae la fecha: se carga con la de hoy.')),
+      h('b', { class: `num ${Number(d.saldo) < 0 ? 'ganancia' : ''}` }, money(importeDoc(d))),
+      boton);
+  };
+  return marco(
+    h('div', { class: 'cc-resumen-top' }, icon('playlist_add'), h('b', {}, `Facturas que ${f.nombre} tiene y vos no cargaste`)),
+    h('p', { class: 'hint cc-hint' }, `Están en el resumen del proveedor (leído el ${fechaCorta(r.fecha_lectura)}) y no en tu sistema. `
+      + 'Al cargarlas suman a lo que le debés, con el número, la fecha y el total con IVA de la factura. No tocan el stock.'),
+    ilegibles,
+    facturas.length ? h('ul', { class: 'cc-resumen-lista', id: 'cc-sc-facturas' }, ...facturas.map(d => fila(d,
+      h('button', { class: 'btn btn-sm btn-primary cc-sc-cargar', onclick: () => cargarDelResumen(f, r, [d], 'factura') }, icon('add'), 'Cargar como compra')))) : null,
+    facturas.length > 1 ? h('button', { class: 'btn btn-green', id: 'cc-sc-todas', onclick: () => cargarDelResumen(f, r, facturas, 'factura') },
+      icon('done_all'), `Cargar todas (${facturas.length} facturas, ${money(totalFacturas)})`) : null,
+    notas.length ? h('p', { class: 'cc-sc-sub' }, h('b', {}, `Notas de crédito que ${f.nombre} tiene y vos no cargaste`)) : null,
+    notas.length ? h('ul', { class: 'cc-resumen-lista', id: 'cc-sc-notas' }, ...notas.map(d => fila(d,
+      h('button', { class: 'btn btn-sm cc-sc-nota', onclick: () => cargarDelResumen(f, r, [d], 'nota') }, icon('add'), 'Cargar como nota de crédito')))) : null);
+}
+
+/**
+ * Carga comprobantes del resumen: facturas como compra (confirmar_recepcion, renglón que no toca el stock) o notas de crédito
+ * (registrar_nota_proveedor). Antes de guardar se vuelve a mirar la base: lo que ya se cargó (otra pestaña, otro clic) no se repite.
+ */
+const cargarDelResumen = unaVez(async (f, r, elegidos, tipo) => {
+  const factura = tipo === 'factura';
+  const total = elegidos.reduce((s, d) => s + importeDoc(d), 0);
+  const que = elegidos.length > 1 ? `${elegidos.length} facturas por ${money(total)} en total`
+    : `${factura ? 'la factura' : 'la nota de crédito'} ${nombreDoc(elegidos[0])}${elegidos[0].fecha ? ` del ${fechaCorta(elegidos[0].fecha)}` : ''} por ${money(total)}`;
+  const efecto = factura ? 'Suman a lo que le debés. No tocan el stock.' : 'Baja lo que le debés.';
+  if (!(await confirmar(factura ? 'Cargar como compra' : 'Cargar nota de crédito', `Se carga ${que} en la cuenta de ${f.nombre}. ${efecto} ¿Confirmás?`,
+    { ok: 'Sí, cargar' }))) return;
+
+  let siguen;
+  try {
+    const pendientes = sinCargar({ docs: r.detalle, ...(await sistemaDe(f.proveedor, r.detalle)) });
+    siguen = new Set(factura ? pendientes.facturas : pendientes.notas);
+  } catch (e) {
+    toast(errorAmigable(e, 'No se cargó: no se pudo revisar si ya estaba cargada'), 'error');
+    return;
+  }
+  const hoy = hoyISO();
+  const aCargar = elegidos.filter(x => siguen.has(x));
+  let cargadas = 0, error = null, fallo = null;
+  const yaEstaban = elegidos.length - aCargar.length, repetidos = [];
+  for (const d of aCargar) {
+    const res = factura ? await db.rpc('confirmar_recepcion', { p: compraDesdeResumen(d, f.proveedor, hoy) })
+      : await db.rpc('registrar_nota_proveedor', { p: notaDesdeResumen(d, f.proveedor, hoy) });
+    if (!res.error) cargadas++;
+    // Ya hay otra compra con ese mismo número (la base no deja repetirlo): no se cargó, se avisa cuál
+    else if (/ya fue cargado|uq_recepcion_comprobante/.test(res.error.message ?? '')) repetidos.push(nombreDoc(d));
+    else { error = res.error; fallo = d; break; }
+  }
+  const palabra = (k, uno, varios) => `${k} ${k === 1 ? uno : varios}`;
+  const partes = [cargadas ? `${palabra(cargadas, factura ? 'factura cargada' : 'nota cargada', factura ? 'facturas cargadas' : 'notas cargadas')}` : null,
+    yaEstaban ? `${palabra(yaEstaban, 'ya estaba cargada', 'ya estaban cargadas')} (no se repitió)` : null,
+    repetidos.length ? `no se cargó ${repetidos.join(', ')}: ya hay otra compra con ese número` : null].filter(Boolean);
+  if (error) {
+    const quedan = aCargar.length - cargadas - repetidos.length;
+    toast(`${partes.length ? `${partes.join(' · ')}. ` : ''}${mensaje(error, `No se cargó ${nombreDoc(fallo)}`)}`
+      + `${quedan > 1 ? ` Quedan ${quedan} sin cargar: probá de nuevo.` : ''}`, 'error');
+  } else toast(partes.join(' · ') || 'No había nada para cargar', repetidos.length ? 'error' : 'success');
+  cargar();
+});
+
 // Lo anulado queda guardado pero escondido: si no, la lista se llena de renglones tachados
 function botonAnulados() {
   const n = cc.movimientos.filter(m => m.anulado).length;
@@ -174,7 +291,10 @@ function filasMovimientos() {
     return [h('tr', {}, h('td', { colspan: 4 }, vacio('receipt_long', 'Todavía no hay compras ni pagos con este proveedor. Las compras se cargan en Recepción.')))];
   }
   const hoy = hoyISO();
-  return cc.movimientos.filter(m => cc.verAnulados || !m.anulado).map(m => {
+  const visibles = cc.movimientos.filter(m => cc.verAnulados || !m.anulado);
+  // Todo anulado y escondido: sin esto quedaba la tabla vacía, sin explicación
+  if (!visibles.length) return [h('tr', {}, h('td', { colspan: 4 }, vacio('receipt_long', 'No hay movimientos vigentes. Lo anulado está escondido: tocá "Ver anulados".')))];
+  return visibles.map(m => {
     const resta = Number(m.haber) > 0;
     const info = [];
     if (m.tipo === 'compra') {
@@ -322,7 +442,69 @@ function registrarNota(f) {
   monto.focus();   // ya está en pantalla: con un setTimeout el foco volvía acá si se pasaba rápido a otro campo
 }
 
+/* ── Factura por total (sin artículos): para los proveedores sin robot o lo que no se quiere cargar renglón por renglón ── */
+function facturaPorTotal(f) {
+  const nro = h('input', { class: 'input', placeholder: 'Ej: 0001-00001234', 'aria-label': 'Número de factura' });
+  const fechaIn = h('input', { class: 'input', type: 'date', value: hoyISO(), max: hoyISO(), 'aria-label': 'Fecha de la factura' });
+  // Texto y no type=number: "150.000" es ciento cincuenta mil (numeroAR), no 150
+  const monto = h('input', { class: 'input input-xl num', inputmode: 'decimal', placeholder: '0', 'aria-label': 'Total de la factura con IVA' });
+  const aviso = h('p', { class: 'aviso hidden', id: 'cc-ft-aviso', role: 'alert' });
+  let avisado = '';   // una compra parecida ya avisada: si toca Guardar otra vez con los mismos datos, se carga igual
+  [nro, fechaIn, monto].forEach(el => el.addEventListener('input', () => { avisado = ''; aviso.classList.add('hidden'); }));
+
+  const guardar = unaVez(async () => {
+    const valor = numeroAR(monto.value);
+    if (!(valor > 0)) { toast('Escribí el total de la factura', 'error'); monto.focus(); return; }
+    const fecha = fechaIn.value;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha) || fecha > hoyISO()) { toast('Poné la fecha de la factura (no puede ser más adelante que hoy)', 'error'); fechaIn.focus(); return; }
+    const datos = compraPorTotal({ proveedor: f.proveedor, nro: nro.value, fecha, total: valor });
+    let sistema;
+    try { sistema = await sistemaDe(f.proveedor); } catch (e) { toast(errorAmigable(e, 'No se guardó: no se pudo revisar si ya estaba cargada'), 'error'); return; }
+    const mismo = datos.nro_comprobante && sistema.compras.find(c => mismoNumero(datos.nro_comprobante, c.nro_comprobante));
+    if (mismo) { toast(`La factura Nº ${mismo.nro_comprobante} ya está cargada (${fechaCorta(mismo.fecha)}). No se cargó de nuevo.`, 'error'); nro.focus(); return; }
+    const clave = JSON.stringify([datos.nro_comprobante, fecha, datos.total]);
+    const parecida = !sinCargar({ docs: [{ comprobante: datos.nro_comprobante ?? '', fecha, total: datos.total, saldo: datos.total }], compras: sistema.compras, notas: [] }).facturas.length;
+    if (parecida && avisado !== clave) {
+      avisado = clave;
+      aviso.textContent = `Ya hay una compra de ${money(datos.total)} de esa fecha (o de días cerca) sin el mismo número. Si es otra factura, tocá Guardar de nuevo.`;
+      aviso.classList.remove('hidden');
+      return;
+    }
+    const { data, error } = await db.rpc('confirmar_recepcion', { p: datos });
+    if (error) { toast(mensaje(error, 'No se guardó la factura'), 'error'); return; }
+    closeModal();
+    toast(`Factura de ${money(datos.total)} cargada a ${f.nombre} (compra Nº ${data})`);
+    cargar();
+  });
+  monto.addEventListener('keydown', e => { if (e.key === 'Enter') guardar(); });
+
+  openModal({
+    title: `Factura de ${f.nombre}`,
+    body: h('div', {},
+      h('p', { class: 'hint cc-hint' }, 'Para cargar una factura entera sin escribir artículo por artículo: suma a lo que le debés y no toca el stock. '
+        + 'Si querés sumar la mercadería al stock, cargala en Recepción.'),
+      h('div', { class: 'field' }, h('label', { class: 'label' }, 'Total de la factura con IVA ($)'), monto),
+      h('div', { class: 'grid2' },
+        h('div', { class: 'field' }, h('label', { class: 'label' }, 'Número de factura'), nro),
+        h('div', { class: 'field' }, h('label', { class: 'label' }, 'Fecha'), fechaIn)),
+      aviso),
+    foot: [h('button', { class: 'btn', onclick: closeModal }, 'Cancelar'), h('button', { class: 'btn btn-primary', onclick: guardar }, icon('save'), 'Guardar factura')],
+  });
+  monto.focus();
+}
+
 /* ── Plazo de pago ───────────────────────────────────────────────────── */
+/** Guarda el plazo (null = sin plazo) y vuelve a pintar. Devuelve true si se guardó. */
+async function guardarPlazo(f, valor) {
+  const { data, error } = await db.from('proveedores').update({ plazo_dias: valor }).eq('slug', f.proveedor).select('slug');
+  if (error || !data?.length) { toast(error ? mensaje(error, 'No se guardó el plazo') : 'No se guardó el plazo: no se encontró el proveedor', 'error'); return false; }
+  const p = proveedor(f.proveedor);
+  if (p) p.plazo_dias = valor;
+  toast(valor == null ? `${f.nombre}: sin plazo de pago` : `${f.nombre}: plazo de ${valor} días`);
+  cargar();
+  return true;
+}
+
 function editarPlazo(f) {
   const dias = h('input', { class: 'input input-xl num', type: 'number', min: 0, max: 365, inputmode: 'numeric', value: f.plazo_dias ?? '',
     placeholder: 'Ej: 30', 'aria-label': 'Plazo de pago en días' });
@@ -330,13 +512,7 @@ function editarPlazo(f) {
     const txt = dias.value.trim();
     const valor = txt === '' ? null : Number(txt);
     if (valor != null && !(Number.isInteger(valor) && valor >= 0 && valor <= 365)) { toast('El plazo va en días: un número de 0 a 365', 'error'); dias.focus(); return; }
-    const { error } = await db.from('proveedores').update({ plazo_dias: valor }).eq('slug', f.proveedor);
-    if (error) { toast(mensaje(error, 'No se guardó el plazo'), 'error'); return; }
-    const p = proveedor(f.proveedor);
-    if (p) p.plazo_dias = valor;
-    closeModal();
-    toast(valor == null ? `${f.nombre}: sin plazo de pago` : `${f.nombre}: plazo de ${valor} días`);
-    cargar();
+    if (await guardarPlazo(f, valor)) closeModal();   // si no se guardó, queda abierto con lo escrito
   });
   dias.addEventListener('keydown', e => { if (e.key === 'Enter') guardar(); });
   openModal({

@@ -3,6 +3,7 @@
 // Uso: npm run test:cuentas
 import { createRequire } from 'node:module';
 import { PORTS, PG_SUPERUSER, DEV_USERS } from './config.mjs';
+import { compraPorTotal, compraDesdeResumen, notaDesdeResumen } from '../gestion/cuentas-calc.js';
 
 const { Client } = createRequire(import.meta.url)('pg');
 const db = new Client({ host: '127.0.0.1', port: PORTS.postgres, user: PG_SUPERUSER.user, password: PG_SUPERUSER.password, database: 'postgres' });
@@ -115,6 +116,31 @@ await caso('Libro diario sin contar dos veces', async () => {
   const egresos = rows => rows.filter(m => ['compra', 'pago_proveedor'].includes(m.tipo)).reduce((s, m) => s + num(m.egreso), 0);
   const egreso = egresos(movs) - egresos(movsAntes);
   revisar(egreso === 1500, `detalle del Libro: egresos de compras y pagos = ${egreso} (esperado 1500)`);
+});
+
+// 5b. Factura por total y comprobantes del resumen del proveedor (gestion/cuentas.js): suman a la cuenta sin tocar el stock
+// ni los costos, y el mismo número no entra dos veces. Datos inventados.
+await caso('Factura por total y comprobantes del resumen', async () => {
+  const stock = async () => uno(`select count(*)::int as n, coalesce(sum(stock_cantidad), 0)::int as s from public.productos`);
+  const costos = async () => num((await uno(`select count(*) as n from public.productos_costos`)).n);
+  const [s0, k0] = [await stock(), await costos()];
+  const f1 = (await uno(`select public.confirmar_recepcion($1::jsonb) as id`, [JSON.stringify(compraPorTotal({ proveedor: PROV, nro: '0001-00000777', fecha: '2026-11-05', total: 1210 }))])).id;
+  const doc = { comprobante: 'FC A 0009-00000123', fecha: '2026-11-06', vence: '2026-12-06', total: 2420, saldo: 2420 };
+  await uno(`select public.confirmar_recepcion($1::jsonb) as id`, [JSON.stringify(compraDesdeResumen(doc, PROV, '2026-11-13'))]);
+  await uno(`select public.registrar_nota_proveedor($1::jsonb) as id`, [JSON.stringify(notaDesdeResumen({ comprobante: 'NC A 0009-00000004', fecha: '2026-11-07', total: -121, saldo: -121 }, PROV, '2026-11-13'))]);
+  const c = await cuenta();
+  revisar(num(c.saldo) === 1210 + 2420 - 121, `factura por total 1210 + factura del resumen 2420 − nota 121 = ${num(c.saldo)} (esperado ${1210 + 2420 - 121})`);
+  const [s1, k1] = [await stock(), await costos()];
+  revisar(s1.n === s0.n && s1.s === s0.s && k1 === k0, `no crea productos ni toca stock ni costos (productos ${s0.n}→${s1.n}, stock ${s0.s}→${s1.s}, costos ${k0}→${k1})`);
+  const it = await uno(`select accion, producto_id, cantidad, costo_unit from public.recepcion_items where recepcion_id = $1`, [f1]);
+  revisar(it.accion === 'solo' && it.producto_id == null && num(it.costo_unit) === 1210, `renglón genérico "solo registrar" (${it.accion}, ${it.cantidad} × ${it.costo_unit})`);
+  const r2 = await uno(`select nro_comprobante, fecha::text as fecha, total from public.recepciones where proveedor = $1 and nro_comprobante like 'FC A%'`, [PROV]);
+  revisar(r2.nro_comprobante === doc.comprobante && r2.fecha === doc.fecha && num(r2.total) === doc.total, `la del resumen queda con su número, fecha y total (${r2.nro_comprobante}, ${r2.fecha}, ${r2.total})`);
+  let msg = '';
+  await db.query('savepoint dup');
+  try { await uno(`select public.confirmar_recepcion($1::jsonb)`, [JSON.stringify(compraDesdeResumen(doc, PROV, '2026-11-13'))]); } catch (e) { msg = e.message; }
+  await db.query('rollback to savepoint dup');
+  revisar(/ya fue cargado/.test(msg), `la misma factura del resumen dos veces se rechaza → "${msg}"`);
 });
 
 // 6. Dos cosas a la vez sobre el mismo remito (dos pestañas): un pago y una corrección. Acá sí se confirma (commit),

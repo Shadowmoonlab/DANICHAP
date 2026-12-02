@@ -124,3 +124,93 @@ export function tituloMovimiento(m) {
   }
   return { titulo: TITULOS[m.tipo] || m.tipo, detalle };
 }
+
+/* ── Facturas del resumen que no están cargadas, factura por total y plazo sugerido ── */
+// Grupos de cifras sin ceros adelante: "FC A 0001-00000106" → ['1', '106']
+const gruposDe = txt => (String(txt ?? '').match(/\d+/g) ?? []).map(g => g.replace(/^0+/, '') || '0');
+
+/**
+ * ¿Es el mismo número de comprobante? Si los dos traen punto de venta se compara todo ("0001-00000106" ≠ "0002-00000106":
+ * las empresas de Cromosol repiten números); si uno trae solo el número ("106"), se compara con el último grupo.
+ */
+export function mismoNumero(a, b) {
+  const ga = gruposDe(a), gb = gruposDe(b);
+  if (!ga.length || !gb.length) return false;
+  if (ga.length > 1 && gb.length > 1) return ga.join('-') === gb.join('-');
+  return ga.at(-1) === gb.at(-1);
+}
+
+/** Lo que se carga de un comprobante del resumen: su total (ya trae IVA); si no lo trae, lo que dice el saldo. */
+export const importeDoc = d => pesos(Math.abs(centavos(d?.total)) || Math.abs(centavos(d?.saldo)));
+
+const numeroDoc = d => d?.comprobante || d?.numero || '';
+const diasEntre = (a, b) => Math.abs(Math.round((aDia(a) - aDia(b)) / 864e5));
+
+/**
+ * Empareja comprobantes del resumen con lo cargado en el sistema; devuelve los que no tienen pareja.
+ * Primero por número (completo y después solo el último grupo); los que no tienen número (de un lado o del otro),
+ * por importe (±$1) y fecha (±3 días). Cada cosa del sistema tapa un solo comprobante.
+ * motivoLibre (notas): del lado del sistema hay un texto escrito a mano ("devolución de 20 filtros"), no un número:
+ * solo vale el número completo con punto de venta, y si no coincide se prueba siempre por importe y fecha.
+ */
+function sinPareja(docs, sistema, { motivoLibre = false } = {}) {
+  const libres = [...sistema];
+  const tomar = cumple => { const i = libres.findIndex(cumple); return i >= 0 && Boolean(libres.splice(i, 1)); };
+  let quedan = docs.filter(d => !tomar(s => gruposDe(numeroDoc(d)).length > 1 && gruposDe(s.nro).length > 1 && mismoNumero(numeroDoc(d), s.nro)));
+  if (!motivoLibre) quedan = quedan.filter(d => !tomar(s => mismoNumero(numeroDoc(d), s.nro)));
+  return quedan.filter(d => !tomar(s => (motivoLibre || !gruposDe(numeroDoc(d)).length || !gruposDe(s.nro).length)
+    && s.importe != null && Math.abs(centavos(importeDoc(d)) - centavos(s.importe)) <= 100
+    && Boolean(d.fecha && s.fecha) && diasEntre(d.fecha, s.fecha) <= 3));
+}
+
+/**
+ * Comprobantes impagos del último resumen del proveedor que no están cargados en el sistema.
+ * @param {{docs: object[], compras: {id, nro_comprobante, fecha, total}[], notas: {id, motivo, fecha, monto}[]}} datos
+ *        compras = todas las compras del proveedor; notas = sus notas de crédito no anuladas
+ * @returns {{ facturas: object[], notas: object[], descartados: number }}  facturas (saldo a pagar) y notas de crédito
+ *          (saldo a favor), más viejo primero; descartados = renglones del resumen sin un importe que se pueda leer
+ */
+export function sinCargar({ docs, compras, notas }) {
+  const filas = (Array.isArray(docs) ? docs : []).filter(d => d && typeof d === 'object');
+  const legible = d => d.saldo != null && d.saldo !== '' && Number.isFinite(Number(d.saldo));
+  const lista = filas.filter(d => legible(d) && centavos(d.saldo) !== 0)
+    .sort((a, b) => String(a.fecha ?? '').localeCompare(String(b.fecha ?? '')) || numeroDoc(a).localeCompare(numeroDoc(b)));
+  const delSistema = (filas, nro, importe) => (Array.isArray(filas) ? filas : [])
+    .map(x => ({ nro: x[nro], fecha: x.fecha, importe: x[importe] == null ? null : n(x[importe]) }));
+  return {
+    facturas: sinPareja(lista.filter(d => centavos(d.saldo) > 0), delSistema(compras, 'nro_comprobante', 'total')),
+    notas: sinPareja(lista.filter(d => centavos(d.saldo) < 0), delSistema(notas, 'motivo', 'monto'), { motivoLibre: true }),
+    descartados: filas.filter(d => !legible(d)).length,
+  };
+}
+
+/** Plazo de pago según el resumen: los días entre fecha y vencimiento que más se repiten en las facturas (null si no hay). */
+export function plazoSugerido(docs) {
+  const veces = new Map();
+  for (const d of Array.isArray(docs) ? docs : []) {
+    if (!d?.fecha || !d?.vence || !(n(d.saldo) > 0)) continue;
+    const dias = Math.round((aDia(d.vence) - aDia(d.fecha)) / 864e5);
+    if (Number.isInteger(dias) && dias >= 1 && dias <= 365) veces.set(dias, (veces.get(dias) ?? 0) + 1);
+  }
+  let mejor = null;
+  for (const [dias, k] of veces) if (!mejor || k > mejor.k || (k === mejor.k && dias < mejor.dias)) mejor = { dias, k };
+  return mejor?.dias ?? null;
+}
+
+/**
+ * Lo que se le pasa a confirmar_recepcion para cargar una factura solo por el total (sin artículos): un renglón
+ * "Solo registrar" que no toca el stock ni los costos. El total ya trae IVA.
+ */
+export function compraPorTotal({ proveedor, nro, fecha, total, nota = null }) {
+  const importe = pesos(centavos(total));
+  return { proveedor, nro_comprobante: String(nro ?? '').trim() || null, fecha, total: importe, origen: 'manual', notas: nota,
+    items: [{ descripcion: 'Factura cargada por el total (sin detalle de artículos)', cantidad: 1, costo_unit: importe, accion: 'solo' }] };
+}
+
+/** Factura del resumen → compra (número, fecha y total del comprobante; sin fecha, la de hoy). */
+export const compraDesdeResumen = (d, proveedor, hoy) => compraPorTotal({ proveedor, nro: numeroDoc(d), fecha: d.fecha || hoy, total: importeDoc(d),
+  nota: 'Cargada desde el resumen del proveedor' });
+
+/** Nota de crédito del resumen → lo que se le pasa a registrar_nota_proveedor (el número queda en el motivo). */
+export const notaDesdeResumen = (d, proveedor, hoy) => ({ proveedor, fecha: d.fecha || hoy, tipo: 'credito', monto: importeDoc(d),
+  motivo: `${numeroDoc(d) || 'Nota de crédito'} · del resumen del proveedor`, recepcion_id: null });
