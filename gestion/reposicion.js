@@ -4,9 +4,9 @@ import {
   $, h, icon, vacio, db, toast, money, fecha, estado, proveedor, nombreProveedor, DIAS_LARGO, debounce,
   buscarPrecios, openModal, closeModal, copiar, linkWhatsApp, pedirNumero, registrarVista, actualizarBadgeRepo,
   mostrarVista, aPesos,
-} from './core.js?v=47';
-import { palabras } from './texto.js?v=47';
-import { pedidoProveedor } from './plantillas.js?v=47';
+} from './core.js?v=48';
+import { palabras } from './texto.js?v=48';
+import { pedidoProveedor } from './plantillas.js?v=48';
 
 let repoEstado = 'pendiente';
 
@@ -79,7 +79,7 @@ function tarjetaProveedor(slug, items) {
       h('div', {},
         h('div', { class: 'd' }, it.precio?.descripcion || it.descripcion),
         h('div', { class: 'm' },
-          it.precio ? `${it.precio.codigo} · ${money(aPesos(it.precio.precio_neto, it.precio.distribuidor))} c/u` : (it.codigo || 'Elegí dónde comprarlo con "Comparar"'),
+          it.precio ? `${it.precio.codigo} · ${aPesos(it.precio.precio_neto, it.precio.distribuidor) != null ? money(aPesos(it.precio.precio_neto, it.precio.distribuidor)) : 'sin precio'} c/u` : (it.codigo || 'Elegí dónde comprarlo con "Comparar"'),
           it.precio && !it.precio.activo ? ' · ⚠ ya no figura en el distribuidor' : '',
           repoEstado === 'pedido' && it.pedido_at ? ` · pedido ${fecha(it.pedido_at)}` : '')),
       h('div', { class: 'acts' },

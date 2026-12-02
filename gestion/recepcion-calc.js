@@ -2,6 +2,8 @@
 // el "Total de la factura" (subtotal sin IVA + IVA 21% + percepciones). Los costos de los renglones van SIN IVA
 // (son el costo del stock); el total con IVA es lo que se guarda en la compra (cuenta corriente y Libro diario).
 
+import { numeroAR } from './texto.js?v=48';
+
 const IVA = 21;                 // %
 const MAX_PERCEPCIONES = 0.1;   // al reabrir una carga: más del 10% del subtotal ya no se toma como percepciones
 const n = v => Number(v) || 0;
@@ -12,11 +14,26 @@ const pesos = c => c / 100;
 /**
  * Costo unitario que figura en la factura del proveedor, según su configuración (proveedores.factura_precio,
  * docs/gestion-v20.sql): 'lista' → precio de lista (DM); cualquier otra cosa (o la columna sin crear) → neto.
- * Si falta ese precio, usa el otro. Devuelve el precio en la moneda de la lista (pasarlo por aPesos).
+ * Si falta ese precio, usa el otro. Devuelve { precio (en la moneda de la lista: pasarlo por aPesos),
+ * sinLista: true si el proveedor factura a lista pero el artículo no tiene precio de lista y se usó el neto }.
  */
 export function precioDeFactura(articulo, facturaPrecio) {
   const { precio_lista: lista, precio_neto: neto } = articulo || {};
-  return facturaPrecio === 'lista' ? (lista ?? neto ?? null) : (neto ?? lista ?? null);
+  if (facturaPrecio !== 'lista') return { precio: neto ?? lista ?? null, sinLista: false };
+  return { precio: lista ?? neto ?? null, sinLista: lista == null && neto != null };
+}
+
+/** Si al completar por código se puede poner el costo de la lista: vacío o puesto por la lista (no tipeado a mano). */
+export const pisaCosto = f => f.costo == null || f.costoAuto === true;
+
+/**
+ * Lo escrito en "Percepciones / otros impuestos": vacío = nada; un número argentino ("1.250,50") = ese valor;
+ * negativo o algo que no es un número = error (no se suma y el campo se marca en rojo).
+ */
+export function leerPercepciones(texto) {
+  if (!String(texto ?? '').trim()) return { valor: null, error: false };
+  const n = numeroAR(texto);
+  return n == null || n < 0 ? { valor: null, error: true } : { valor: n || null, error: false };
 }
 
 /**
@@ -26,23 +43,23 @@ export function precioDeFactura(articulo, facturaPrecio) {
 export function totalFactura({ subtotal, sumaIva, percepciones }) {
   const sub = centavos(subtotal);
   const iva = sumaIva ? Math.round(Number((sub * IVA / 100).toFixed(6))) : 0;
-  const perc = centavos(percepciones);
+  const perc = Math.max(0, centavos(percepciones));   // negativas no restan
   return { subtotal: pesos(sub), iva: pesos(iva), percepciones: pesos(perc), total: pesos(sub + iva + perc) };
 }
 
 /**
  * Al corregir una carga: con qué estado se reabre el bloque del total, a partir del total guardado y la suma de
- * sus renglones. Igual a la suma → sin IVA; igual a suma + IVA (+ percepciones razonables) → con IVA.
- * Si no encaja (por ej. un total leído de la factura con la IA), se respeta: { totalFijo }.
+ * sus renglones (con 1 centavo de tolerancia). Igual a la suma → sin IVA; igual a suma + IVA (+ percepciones
+ * razonables) → con IVA. Si no encaja (por ej. un total leído de la factura con la IA), se respeta: { totalFijo }.
  */
 export function estadoDelTotal(total, suma) {
   if (total == null) return { sumaIva: false, percepciones: null };
   const t = centavos(total);
   const conIva = totalFactura({ subtotal: suma, sumaIva: true });
   const sub = centavos(conIva.subtotal);
-  if (Math.abs(t - sub) < 100) return { sumaIva: false, percepciones: null };
+  if (Math.abs(t - sub) <= 1) return { sumaIva: false, percepciones: null };
   const resto = t - centavos(conIva.total);
-  if (Math.abs(resto) < 100) return { sumaIva: true, percepciones: null };
+  if (Math.abs(resto) <= 1) return { sumaIva: true, percepciones: null };
   if (resto > 0 && resto <= sub * MAX_PERCEPCIONES) return { sumaIva: true, percepciones: pesos(resto) };
   return { totalFijo: pesos(t) };
 }

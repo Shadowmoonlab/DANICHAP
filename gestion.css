@@ -261,6 +261,7 @@ table.tbl { width: 100%; border-collapse: collapse; }
 .recep-factura h4 { margin: 0 0 6px; font: 800 16px 'Space Grotesk', sans-serif; color: var(--navy); }
 .recep-factura-fila { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 40px; }
 .recep-factura-fila .check { margin: 0; }
+.input.input-mal { border-color: var(--red); background: #fff1f2; }
 .recep-factura-total { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 6px; font: 900 22px 'Space Grotesk', sans-serif; color: var(--navy); }
 
 /* Ventas: caja */

@@ -4,9 +4,9 @@
 import {
   $, h, icon, vacio, db, toast, money, fechaCorta, estado, nombreProveedor, precioVenta, debounce,
   buscarStock, confirmar, registrarVista, actualizarBadgeRepo, hoyISO, unaVez, aPesos, proveedor,
-} from './core.js?v=47';
-import { normalizar, numeroAR } from './texto.js?v=47';
-import { precioDeFactura, totalFactura, estadoDelTotal, difiereDelLeido } from './recepcion-calc.js?v=47';
+} from './core.js?v=48';
+import { normalizar, numeroAR } from './texto.js?v=48';
+import { precioDeFactura, totalFactura, estadoDelTotal, difiereDelLeido, leerPercepciones, pisaCosto } from './recepcion-calc.js?v=48';
 
 const CATEGORIAS = [
   ['mecanica', 'Mecánica'], ['iluminacion', 'Iluminación'], ['faros', 'Faros'], ['opticas', 'Ópticas'],
@@ -24,6 +24,14 @@ const fmtCentavos = new Intl.NumberFormat('es-AR', { style: 'currency', currency
 const plata = n => fmtCentavos.format(Number(n) || 0);
 // Total de la compra (lo que se le debe al proveedor): el guardado que se respeta al corregir, o subtotal + IVA + percepciones
 const totalDe = (b, suma) => b.totalFijo ?? totalFactura({ subtotal: suma, sumaIva: b.sumaIva, percepciones: b.percepciones }).total;
+const sumaDe = activas => activas.reduce((s, f) => s + (f.costo ?? 0) * (f.cantidad ?? 0), 0);
+
+// Sin docs/gestion-v20.sql ningún proveedor trae factura_precio: se avisa una vez por sesión (el panel es solo para admin)
+function avisarSiFaltaV20() {
+  if (!estado.proveedores.length || estado.proveedores.some(p => 'factura_precio' in p)) return;
+  try { if (sessionStorage.getItem('danichap-aviso-v20')) return; sessionStorage.setItem('danichap-aviso-v20', '1'); } catch { /* sin almacenamiento: avisa igual */ }
+  toast('Falta correr docs/gestion-v20.sql en Supabase: DM toma el precio neto', 'error');
+}
 
 /* ── Archivo → base64 (las fotos se achican antes de subir) ──────────── */
 function leerComoBase64(file) {
@@ -160,6 +168,12 @@ async function abrirEditor(datos) {
   // IVA 21%: a mano siempre se suma (los costos de la lista van sin IVA); leída con IA, si la factura vino sin IVA en los precios
   borrador = { nro: '', fecha: hoyISO(), totalLeido: null, percepciones: null, totalFijo: null, advertencias: [],
     sumaIva: datos.origen === 'manual' || datos.preciosConIva === false, ...datos };
+  // Leída con IA: si el total impreso no coincide con lo calculado, se guarda el de la factura (el aviso lo explica);
+  // si Daniel toca el IVA o las percepciones, se vuelve a calcular
+  const b = borrador;
+  if (b.origen === 'ia' && !b.corrigiendo && difiereDelLeido(b.totalLeido, totalDe(b, sumaDe(b.filas.filter(f => f.incluir && !enBlanco(f)))))) {
+    b.totalFijo = Number(b.totalLeido);
+  }
   await cruzarConPedidos();
   renderEditor();
 }
@@ -188,6 +202,7 @@ function chipsCoincidencia(f) {
   const chips = [];
   if (f.deLista) chips.push(h('span', { class: 'chip chip-stock' }, '✓ de la lista del proveedor'));
   if (f.noEnLista) chips.push(h('span', { class: 'chip chip-amber' }, 'este código no está en su lista: escribí la descripción'));
+  if (f.sinLista) chips.push(h('span', { class: 'chip chip-amber' }, 'sin precio de lista, usé el neto'));
   if (f.repo) {
     chips.push(h('span', { class: 'chip chip-stock' }, f.repo.estado === 'pedido' ? '✓ estaba pedido' : '✓ estaba en la lista'));
     if (f.cantidad && f.repo.cantidad !== Number(f.cantidad)) chips.push(h('span', { class: 'chip chip-amber' }, `pediste ${f.repo.cantidad}, llegaron ${f.cantidad}`));
@@ -242,7 +257,12 @@ function renderEditor() {
   const b = borrador;
   const cursor = posicionDelCursor();
   const prov = selectProveedor(b.proveedor);
-  prov.addEventListener('change', async () => { b.proveedor = prov.value; b.filas.forEach(f => { f.repo = null; }); await cruzarConPedidos(); renderEditor(); });
+  prov.addEventListener('change', async () => {
+    b.proveedor = prov.value; b.filas.forEach(f => { f.repo = null; });
+    // Los costos que puso la lista se recalculan con la lista (y el precio lista/neto) del proveedor nuevo
+    await Promise.all(b.filas.filter(f => f.codigo && pisaCosto(f)).map(f => completarPorCodigo(f, b)));
+    await cruzarConPedidos(); renderEditor();
+  });
   const nro = h('input', { class: 'input', value: b.nro, placeholder: '0001-00012345' });
   const avisoDup = h('div', { class: 'aviso hidden' });
   nro.addEventListener('change', async () => {
@@ -289,7 +309,7 @@ function renderEditor() {
           if (i === b.filas.length - 1) b.filas.push(filaVacia());
           b.enfocarCodigo = i + 1; setTimeout(() => { if (borrador === b) renderEditor(); }, 0); } } })),
       h('td', {}, h('input', { class: 'input input-sm num', value: f.costo ?? '', inputmode: 'decimal', style: 'width:110px', 'aria-label': 'Costo unitario',
-        placeholder: '¿?', oninput: e => { f.costo = numeroAR(e.target.value); },
+        placeholder: '¿?', oninput: e => { f.costo = numeroAR(e.target.value); f.costoAuto = false; f.sinLista = false; },   // a mano: el código ya no lo pisa
         onchange: () => { f.legible = f.costo != null && f.cantidad != null; repintar(); } })),
       h('td', { class: 'right num' }, f.costo != null && f.cantidad ? money(f.costo * f.cantidad) : '—'),
       h('td', {}, accion, h('div', { style: 'margin-top:4px' }, detalleAccion)),
@@ -297,7 +317,7 @@ function renderEditor() {
   });
 
   const activas = b.filas.filter(f => f.incluir && !enBlanco(f));
-  const suma = activas.reduce((s, f) => s + (f.costo ?? 0) * (f.cantidad ?? 0), 0);
+  const suma = sumaDe(activas);
   const resumen = {
     stock: activas.filter(f => f.accion === 'stock').length,
     nuevos: activas.filter(f => f.accion === 'crear').length,
@@ -310,15 +330,27 @@ function renderEditor() {
   const tf = totalFactura({ subtotal: suma, sumaIva: b.sumaIva, percepciones: b.percepciones });
   const total = totalDe(b, suma);
   const totalTextos = [h('span', { class: 'num' }, plata(total)), h('span', { class: 'num' }, plata(total)), h('span', { class: 'num' }, plata(total))];
+  // Lo escrito tal cual ("500,5", como lo escribe); negativo o no numérico: en rojo y no se suma
+  const textoPerc = b.percepcionesTexto ?? (b.percepciones == null ? '' : String(b.percepciones).replace('.', ','));
+  const marcarPerc = (el, error) => {
+    el.classList.toggle('input-mal', error);
+    el.title = error ? 'Escribí solo el número, sin signo menos (por ejemplo 1.250,50). Así no se suma.' : '';
+    el.setAttribute('aria-invalid', error ? 'true' : 'false');
+  };
   const percepciones = h('input', { class: 'input input-sm num', inputmode: 'decimal', style: 'width:130px', placeholder: '0',
-    'aria-label': 'Percepciones / otros impuestos', value: b.percepciones == null ? '' : String(b.percepciones).replace('.', ','),   // "500,5", como lo escribe
+    'aria-label': 'Percepciones / otros impuestos', value: textoPerc,
     // Mientras escribe, solo se actualiza el total (sin redibujar: no se pierde lo tipeado)
-    oninput: e => { b.percepciones = numeroAR(e.target.value) || null; b.totalFijo = null;
+    oninput: e => { const { valor, error } = leerPercepciones(e.target.value);
+      b.percepcionesTexto = e.target.value; b.percepciones = valor; b.totalFijo = null; marcarPerc(e.target, error);
       totalTextos.forEach(t => { t.textContent = plata(totalDe(b, suma)); }); },
     onchange: () => setTimeout(() => { if (borrador === b) renderEditor(); }, 0) });
-  const avisoLeido = b.origen === 'ia' && difiereDelLeido(b.totalLeido, total)
+  marcarPerc(percepciones, leerPercepciones(textoPerc).error);
+  // Por foto: se compara lo impreso con lo calculado (aunque se esté guardando el total de la factura)
+  const avisoLeido = b.origen === 'ia' && difiereDelLeido(b.totalLeido, tf.total)
     ? h('div', { class: 'aviso', role: 'alert' }, h('b', {}, '⚠ El total no coincide. '),
-        `La factura dice ${plata(Number(b.totalLeido))} y acá da ${plata(total)}. Revisá los renglones, el IVA o las percepciones.`)
+        b.totalFijo != null
+          ? `Se tomó el total de la factura (${plata(Number(b.totalLeido))}), pero los renglones dan ${plata(tf.total)}. Revisá los renglones, el IVA o las percepciones.`
+          : `La factura dice ${plata(Number(b.totalLeido))} y acá da ${plata(total)}. Revisá los renglones, el IVA o las percepciones.`)
     : null;
   const bloqueTotal = h('div', { class: 'recep-factura', role: 'group', 'aria-label': 'Total de la factura' },
     h('h4', {}, 'Total de la factura'),
@@ -329,7 +361,7 @@ function renderEditor() {
       h('span', { class: 'num' + (b.sumaIva ? '' : ' muted') }, b.sumaIva ? plata(tf.iva) : '—')),
     h('div', { class: 'recep-factura-fila' }, h('span', {}, 'Percepciones / otros impuestos ($)'), percepciones),
     h('div', { class: 'recep-factura-fila recep-factura-total' }, h('span', {}, 'Total'), totalTextos[0]),
-    b.totalFijo != null ? h('p', { class: 'hint', style: 'margin:6px 0 0' },
+    b.totalFijo != null && b.corrigiendo ? h('p', { class: 'hint', style: 'margin:6px 0 0' },
       'Es el total que se había guardado de la factura y se respeta. Si marcás o desmarcás el IVA, o cambiás las percepciones, se vuelve a calcular.') : null,
     h('p', { class: 'hint', style: 'margin:6px 0 0' }, 'Los costos de cada renglón van sin IVA (es lo que te cuesta el artículo). El total, con IVA, es lo que le quedás debiendo al proveedor.'),
     avisoLeido);
@@ -385,20 +417,37 @@ function renderEditor() {
  * lista, y si ese código ya está vinculado a un producto de su stock, lo suma ahí. Devuelve true si cambió algo.
  */
 async function completarPorCodigo(f, b) {
-  f.deLista = false; f.noEnLista = false;
+  f.deLista = false; f.noEnLista = false; f.sinLista = false;
   if (!b.proveedor || !f.codigo) return true;
   const codigo = f.codigo.replace(/[\\%_]/g, m => '\\' + m);   // ilike sin comodines: el código tal cual, sin importar mayúsculas
-  const [{ data: lista }, { data: propios }] = await Promise.all([
-    db.from('precios_distribuidor').select('descripcion, precio_neto, precio_lista').eq('distribuidor', b.proveedor).eq('activo', true).ilike('codigo', codigo).limit(1),
-    db.from('productos_costos').select('producto_id, costo, producto:productos(nombre)').eq('proveedor', b.proveedor).ilike('codigo_proveedor', codigo).limit(1),
-  ]);
+  let lista, propios;
+  try {
+    const [r1, r2] = await Promise.all([
+      db.from('precios_distribuidor').select('descripcion, precio_neto, precio_lista').eq('distribuidor', b.proveedor).eq('activo', true).ilike('codigo', codigo).limit(1),
+      db.from('productos_costos').select('producto_id, costo, producto:productos(nombre)').eq('proveedor', b.proveedor).ilike('codigo_proveedor', codigo).limit(1),
+    ]);
+    if (r1.error || r2.error) throw r1.error || r2.error;
+    lista = r1.data; propios = r2.data;
+  } catch (e) {
+    // Sin conexión no se sabe si está en la lista: no se lo marca como "no está"
+    console.warn('[gestion] buscar código:', e?.message || e);
+    toast('No pude buscar el código (revisá internet)', 'error');
+    return true;
+  }
   const p = lista?.[0], propio = propios?.[0];
-  if (!p && !propio) { f.noEnLista = true; return true; }
+  if (!p && !propio) {
+    f.noEnLista = true;
+    if (f.costoAuto) { f.costo = null; f.costoAuto = false; f.legible = false; }   // era de otra lista (cambió el proveedor o el código)
+    return true;
+  }
   if (p) {
     f.deLista = true;
     if (!f.descripcion.trim() || f.descripcionAuto) { f.descripcion = p.descripcion; f.descripcionAuto = true; }
     // El precio que figura en SU factura: lista (DM) o neto (docs/gestion-v20.sql; sin la columna, neto como antes)
-    if (f.costo == null || f.costoAuto) { f.costo = aPesos(precioDeFactura(p, proveedor(b.proveedor)?.factura_precio), b.proveedor); f.costoAuto = true; }
+    if (pisaCosto(f)) {
+      const { precio, sinLista } = precioDeFactura(p, proveedor(b.proveedor)?.factura_precio);
+      f.costo = aPesos(precio, b.proveedor); f.costoAuto = true; f.sinLista = sinLista;
+    }
   }
   if (propio) {
     f.accion = 'stock'; f.producto_id = propio.producto_id; f.producto_nombre = propio.producto?.nombre || '';
@@ -474,6 +523,7 @@ const confirmarRecepcion = unaVez(async (btn, suma, resumen) => {
 /* ── Historial ───────────────────────────────────────────────────────── */
 async function cargarLista() {
   borrador = null;
+  avisarSiFaltaV20();
   $('recepcion-trabajo').replaceChildren(h('div', { class: 'recep-cta card card-pad' },
     h('div', {}, h('h3', { style: 'margin:0 0 4px' }, '¿Llegó mercadería?'),
       h('p', { class: 'muted', style: 'margin:0' }, 'Sacale una foto a la factura o remito (o cargala a mano): revisás los renglones y, al confirmar, se suma al stock y queda anotado como compra en el Libro diario.')),

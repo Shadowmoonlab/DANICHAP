@@ -851,7 +851,7 @@ def recepcion_iva(page):
     return "3 × 14.979 = 44.937 + IVA 9.436,77 + percepciones 500,50 = 54.874,27; corregida a 2 u. = 36.749,68"
 
 
-@paso("Recepción por foto: sin IVA en los precios marca 'Suma IVA 21%' y avisa si el total leído no coincide")
+@paso("Recepción por foto: sin IVA marca 'Suma IVA 21%'; si el total leído no coincide se toma el de la factura y avisa")
 def recepcion_ia_total(page):
     # La lectura con IA se simula (no gasta): factura de prueba 2 × 1.000 sin IVA, con total impreso 2.500
     datos = {"datos": {"tipo_documento": "factura", "numero": f"IA-{int(time.time())}", "fecha": None, "subtotal": 2000, "iva": 420,
@@ -871,16 +871,24 @@ def recepcion_ia_total(page):
         expect(page.locator("text=Revisá lo que llegó")).to_be_visible(timeout=8000)
         expect(page.locator("#recepcion-trabajo input[aria-label='Suma IVA 21%']")).to_be_checked()
         aviso = page.locator(".recep-factura .aviso")
+        total = page.locator(".recep-factura-total")
+        expect(aviso).to_contain_text("Se tomó el total de la factura")
         expect(aviso).to_contain_text("2.500,00")
         expect(aviso).to_contain_text("2.420,00")
-        page.locator("#recepcion-trabajo input[aria-label='Percepciones / otros impuestos']").fill("80")
+        expect(total).to_contain_text("2.500,00")        # se guarda el total impreso
+        perc = page.locator("#recepcion-trabajo input[aria-label='Percepciones / otros impuestos']")
+        perc.fill("-80")                                  # negativo: en rojo y no se suma
+        expect(perc).to_have_class(re.compile(r"input-mal"))
+        expect(total).to_contain_text("2.420,00")        # tocó percepciones: se recalcula sin sumar el -80
+        perc.fill("80")
+        expect(perc).not_to_have_class(re.compile(r"input-mal"))
         page.keyboard.press("Tab")
         expect(aviso).to_have_count(0, timeout=3000)     # 2.000 + 420 + 80 = lo que dice la factura
         expect(page.locator(".recep-factura")).to_contain_text("2.500,00")
         page.click("#recepcion-trabajo button:has-text('Cancelar')")
     finally:
         page.unroute("**/functions/v1/leer-factura", responder)
-    return "IVA marcado; aviso 'La factura dice $ 2.500 y acá da $ 2.420'; con percepciones 80 coincide y el aviso se va"
+    return "IVA marcado; toma $ 2.500 de la factura y avisa (renglones $ 2.420); '-80' en rojo sin sumar; con 80 coincide y el aviso se va"
 
 
 @paso("Cuentas corrientes: el detalle no muestra textos sueltos ('null')")

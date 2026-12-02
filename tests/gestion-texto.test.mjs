@@ -1,7 +1,7 @@
 // tests/gestion-texto.test.mjs — búsqueda normalizada y teléfonos para WhatsApp
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { palabras, normalizar, normalizarAmbos, coincidePalabras, telefonoWhatsApp, linkWhatsApp } from '../gestion/texto.js';
+import { palabras, normalizar, normalizarAmbos, coincidePalabras, telefonoWhatsApp, linkWhatsApp, convertirAPesos } from '../gestion/texto.js';
 
 test('normalizar: F-100 y F100 quedan iguales, sin acentos', () => {
   assert.equal(normalizar('Aro Faro F-100'), 'aro faro f100');
@@ -161,4 +161,17 @@ test('compuestas juntas o separadas ("porta maza" = "PORTAMAZA"), y lo que está
   assert.ok(coincidePalabras(normalizarAmbos('CUBRE CARTER C3 2022'), palabras('cubrecarter c3')));
   const ws = palabras('bomba nafta');
   assert.ok(relevancia('BOMBA DE NAFTA ELECTRICA', ws) < relevancia('BOMBA DE AGUA ISUZU 2.3 NAFTA', ws));
+});
+
+test('convertirAPesos: lista en dólares × cotización, redondeado al centavo', () => {
+  assert.equal(convertirAPesos(10.5, 1400), 14700);
+  assert.equal(convertirAPesos(0.333, 3), 1);
+  assert.equal(convertirAPesos(null, 1400), null);
+});
+
+test('convertirAPesos: sin cotización válida devuelve null (no muestra los dólares como si fueran pesos)', () => {
+  assert.equal(convertirAPesos(42000, 0), null);
+  assert.equal(convertirAPesos(42000, undefined), null);
+  assert.equal(convertirAPesos(42000, ''), null);
+  assert.equal(convertirAPesos(42000, -5), null);
 });

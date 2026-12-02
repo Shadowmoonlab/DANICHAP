@@ -13,7 +13,7 @@ const ok = datos => ({ model: MODELO, stop_reason: 'end_turn', usage: { input_to
   content: [{ type: 'text', text: JSON.stringify(datos) }] });
 
 const DATOS = {
-  tipo_documento: 'factura', proveedor_nombre: 'DM', proveedor_cuit: '30-70609966-6', numero: '0103-00006041',
+  tipo_documento: 'factura', proveedor_nombre: 'DM', proveedor_cuit: '30-12345678-9', numero: '0001-00000001',
   fecha: '2026-10-16', subtotal: 104160, iva: 21873.6, total: 126033.6, precios_con_iva: false,
   renglones: [{ codigo: '02/027/072', descripcion: 'PARAGOLPES SIENA 97/01 TRASERO NEGRO', cantidad: 1, precio_unitario: 104160, legible: true, nota: null }],
   advertencias: [],

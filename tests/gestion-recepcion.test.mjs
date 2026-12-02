@@ -2,24 +2,27 @@
 // Datos inventados (códigos y precios de prueba).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { precioDeFactura, totalFactura, estadoDelTotal, difiereDelLeido } from '../gestion/recepcion-calc.js';
+import { precioDeFactura, totalFactura, estadoDelTotal, difiereDelLeido, leerPercepciones, pisaCosto } from '../gestion/recepcion-calc.js';
 
 const ARTICULO = { precio_lista: 1000.5, precio_neto: 864.43 };
 
 test('precioDeFactura: proveedor que factura a precio de lista (DM) → precio_lista', () => {
-  assert.equal(precioDeFactura(ARTICULO, 'lista'), 1000.5);
+  assert.deepEqual(precioDeFactura(ARTICULO, 'lista'), { precio: 1000.5, sinLista: false });
 });
 
 test('precioDeFactura: neto (o sin la columna todavía) → precio_neto, como siempre', () => {
-  assert.equal(precioDeFactura(ARTICULO, 'neto'), 864.43);
-  assert.equal(precioDeFactura(ARTICULO, undefined), 864.43);
-  assert.equal(precioDeFactura(ARTICULO, null), 864.43);
+  assert.deepEqual(precioDeFactura(ARTICULO, 'neto'), { precio: 864.43, sinLista: false });
+  assert.equal(precioDeFactura(ARTICULO, undefined).precio, 864.43);
+  assert.equal(precioDeFactura(ARTICULO, null).precio, 864.43);
 });
 
-test('precioDeFactura: si falta el precio pedido, usa el otro', () => {
-  assert.equal(precioDeFactura({ precio_lista: 500, precio_neto: null }, 'neto'), 500);
-  assert.equal(precioDeFactura({ precio_lista: null, precio_neto: 430 }, 'lista'), 430);
-  assert.equal(precioDeFactura({ precio_lista: null, precio_neto: null }, 'lista'), null);
+test('precioDeFactura: proveedor en lista y el artículo sin precio de lista → usa el neto y lo avisa', () => {
+  assert.deepEqual(precioDeFactura({ precio_lista: null, precio_neto: 430 }, 'lista'), { precio: 430, sinLista: true });
+  assert.deepEqual(precioDeFactura({ precio_lista: null, precio_neto: null }, 'lista'), { precio: null, sinLista: false });
+});
+
+test('precioDeFactura: en neto, si falta el neto usa el de lista (sin aviso)', () => {
+  assert.deepEqual(precioDeFactura({ precio_lista: 500, precio_neto: null }, 'neto'), { precio: 500, sinLista: false });
 });
 
 test('totalFactura: IVA 21% sobre el subtotal, redondeado al centavo', () => {
@@ -32,6 +35,10 @@ test('totalFactura: sin IVA el total es el subtotal (sin errores de coma: 3 × 1
   assert.deepEqual(totalFactura({ subtotal: 3 * 1.1, sumaIva: false }), { subtotal: 3.3, iva: 0, percepciones: 0, total: 3.3 });
 });
 
+test('totalFactura: percepciones negativas no se suman', () => {
+  assert.equal(totalFactura({ subtotal: 1000, sumaIva: false, percepciones: -50 }).total, 1000);
+});
+
 test('totalFactura: las percepciones / otros impuestos se suman al total', () => {
   const r = totalFactura({ subtotal: 10000, sumaIva: true, percepciones: 250.75 });
   assert.equal(r.iva, 2100);
@@ -41,7 +48,13 @@ test('totalFactura: las percepciones / otros impuestos se suman al total', () =>
 
 test('estadoDelTotal: total = suma de renglones → sin IVA (cargas a mano de antes)', () => {
   assert.deepEqual(estadoDelTotal(2000, 2000), { sumaIva: false, percepciones: null });
-  assert.deepEqual(estadoDelTotal(2000.4, 2000), { sumaIva: false, percepciones: null });
+  assert.deepEqual(estadoDelTotal(3.3, 3 * 1.1), { sumaIva: false, percepciones: null });   // 3,3000000000000003
+  assert.deepEqual(estadoDelTotal(2000.01, 2000), { sumaIva: false, percepciones: null });  // 1 centavo de tolerancia
+});
+
+test('estadoDelTotal: con más de 1 centavo de diferencia ya no se toma como la suma (se respeta el total)', () => {
+  assert.deepEqual(estadoDelTotal(2000.4, 2000), { totalFijo: 2000.4 });
+  assert.deepEqual(estadoDelTotal(2420.5, 2000), { sumaIva: true, percepciones: 0.5 });
 });
 
 test('estadoDelTotal: total = suma × 1,21 → con IVA', () => {
@@ -60,6 +73,22 @@ test('estadoDelTotal: un total que no encaja (leído por IA) se respeta tal cual
 
 test('estadoDelTotal: sin total guardado → se calcula como carga a mano', () => {
   assert.deepEqual(estadoDelTotal(null, 500), { sumaIva: false, percepciones: null });
+});
+
+test('leerPercepciones: vacío = nada; número argentino válido; negativo o texto = error y no se suma', () => {
+  assert.deepEqual(leerPercepciones(''), { valor: null, error: false });
+  assert.deepEqual(leerPercepciones('  '), { valor: null, error: false });
+  assert.deepEqual(leerPercepciones('1.250,50'), { valor: 1250.5, error: false });
+  assert.deepEqual(leerPercepciones('500'), { valor: 500, error: false });
+  assert.deepEqual(leerPercepciones('-50'), { valor: null, error: true });
+  assert.deepEqual(leerPercepciones('abc'), { valor: null, error: true });
+});
+
+test('pisaCosto: el costo de la lista se puede reemplazar; uno tipeado a mano no', () => {
+  assert.equal(pisaCosto({ costo: null }), true);
+  assert.equal(pisaCosto({ costo: 100, costoAuto: true }), true);
+  assert.equal(pisaCosto({ costo: 100, costoAuto: false }), false);   // Daniel lo cambió a mano
+  assert.equal(pisaCosto({ costo: 100 }), false);                     // leído de la factura
 });
 
 test('difiereDelLeido: avisa si el total leído y el calculado difieren en más de $1', () => {

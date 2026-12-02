@@ -211,6 +211,16 @@ export function linkWhatsApp(tel, texto) {
 
 /** Número escrito a la argentina → número. "15.000" → 15000, "1.500,50" → 1500.5, "$ 12000" → 12000, "12.5" → 12.5.
  *  Vacío o inválido → null. Un punto seguido de exactamente 3 dígitos se toma como separador de miles. */
+/**
+ * Precio de una lista en otra moneda → pesos con la cotización de Ajustes, redondeado al centavo.
+ * Sin cotización válida devuelve null (el precio queda "para revisar" en vez de mostrar dólares como si fueran pesos).
+ */
+export function convertirAPesos(precio, cotizacion) {
+  if (precio == null) return null;
+  const c = Number(cotizacion);
+  return c > 0 ? Math.round(precio * c * 100) / 100 : null;
+}
+
 export function numeroAR(texto) {
   let t = String(texto ?? '').replace(/[$\s]/g, '');
   if (!t) return null;

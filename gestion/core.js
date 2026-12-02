@@ -1,6 +1,6 @@
 // gestion/core.js — Base compartida del panel: DOM, formato, modal, configuración, proveedores, búsqueda
 // Usa los globales de supabase.js (_supabase) y toast.js (showToast), que cargan antes como scripts clásicos.
-import { normalizar, normalizarAmbos, palabras, relevancia, coincidePalabras, escaparRegex, esNumero, sinPalabrasVacias, conTodosLosProveedores, separarMarcas, patron } from './texto.js?v=47';
+import { normalizar, normalizarAmbos, palabras, relevancia, coincidePalabras, escaparRegex, esNumero, sinPalabrasVacias, conTodosLosProveedores, separarMarcas, patron, convertirAPesos } from './texto.js?v=48';
 
 export const db = window._supabase ?? _supabase;
 // Avisos del panel: los de éxito duran 4 s (se alcanzan a leer) y los errores quedan hasta cerrarlos
@@ -185,15 +185,15 @@ export const gananciaDePrecio = (precio, costo) => (costo > 0 ? Math.round(((pre
 // con la cotización de Ajustes. Así, cambiar la cotización actualiza todos los precios al instante.
 const COTIZACION = { USD: 'cotizacion_usd', EUR: 'cotizacion_eur' };
 export const monedaDe = slug => proveedor(slug)?.moneda || 'ARS';
+// Sin cotización cargada, un precio en dólares devuelve null ("Sin precio"): antes se mostraba el número en dólares como pesos
 export function aPesos(precio, slug) {
   if (precio == null) return null;
   const campo = COTIZACION[monedaDe(slug)];
-  const cotizacion = campo ? Number(estado.config[campo]) : 1;
-  return campo && cotizacion > 0 ? Math.round(precio * cotizacion * 100) / 100 : precio;
+  return campo ? convertirAPesos(precio, estado.config[campo]) : precio;
 }
 
 /* ── WhatsApp ────────────────────────────────────────────────────────── */
-export { telefonoWhatsApp, linkWhatsApp } from './texto.js?v=47';
+export { telefonoWhatsApp, linkWhatsApp } from './texto.js?v=48';
 export async function copiar(texto, aviso = 'Copiado') {
   try { await navigator.clipboard.writeText(texto); toast(aviso, 'success'); return true; }
   catch { openModal({ title: 'Copiá el texto', body: h('textarea', { class: 'input', rows: 12, readonly: true }, texto) }); return false; }

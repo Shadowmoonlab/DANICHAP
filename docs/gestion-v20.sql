@@ -9,11 +9,17 @@
 -- No toca ninguna función: el IVA y las percepciones se suman en el panel y se guardan en recepciones.total (como el
 -- total leído de la factura), que es lo que ya usan la cuenta corriente y el Libro diario.
 
-alter table public.proveedores add column if not exists factura_precio text not null default 'neto';
+-- La columna se crea una sola vez. DM ("P. Unitario" de su factura = precio de lista) queda en 'lista' solo en esa
+-- primera corrida: si después Daniel lo cambia desde Proveedores → Editar, volver a correr este archivo no lo pisa.
+do $$
+begin
+  if not exists (select 1 from information_schema.columns
+                 where table_schema = 'public' and table_name = 'proveedores' and column_name = 'factura_precio') then
+    alter table public.proveedores add column factura_precio text not null default 'neto';
+    update public.proveedores set factura_precio = 'lista' where slug = 'dm';
+  end if;
+end $$;
 alter table public.proveedores drop constraint if exists proveedores_factura_precio_check;
 alter table public.proveedores add constraint proveedores_factura_precio_check check (factura_precio in ('neto', 'lista'));
-
--- DM: el "P. Unitario" de su factura es el precio de lista
-update public.proveedores set factura_precio = 'lista' where slug = 'dm' and factura_precio <> 'lista';
 
 notify pgrst, 'reload schema';
