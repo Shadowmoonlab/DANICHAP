@@ -41,6 +41,7 @@ export async function supabaseFalso({ activos = {}, fallas = [], runs = [], resu
       if (req.method === 'POST') {
         const fila = { id: ++id, ok: null, fin: null, productos: null, error: null, ...JSON.parse(cuerpo) };
         runs.push(fila);
+        if (api.cortarDespuesDeInsertar > 0) { api.cortarDespuesDeInsertar--; req.socket.destroy(); return; }   // se creó pero la respuesta se pierde
         return json(url.searchParams.get('select') ? [{ id: fila.id }] : undefined, 201);
       }
       if (req.method === 'PATCH') {
@@ -56,9 +57,12 @@ export async function supabaseFalso({ activos = {}, fallas = [], runs = [], resu
     if (ruta === 'resumenes_proveedor') return json(elegidas(resumenes));
     if (ruta === 'precios_distribuidor') {
       const d = decodeURIComponent(url.searchParams.get('distribuidor')?.slice(3) ?? '');
-      return json([], 206, { 'Content-Range': `0-0/${activos[d] ?? 0}` });
+      return json([], 206, { 'Content-Range': `0-0/${(api.activos ?? activos)[d] ?? 0}` });
     }
-    if (ruta === 'rpc/sincronizar_precios') return json(JSON.parse(cuerpo).p_rows.length);
+    if (ruta === 'rpc/sincronizar_precios') {
+      if (api.demoraGuardadoMs) await new Promise(ok => setTimeout(ok, api.demoraGuardadoMs));
+      return json(JSON.parse(cuerpo).p_rows.length);
+    }
     if (ruta === 'rpc/desactivar_ausentes') return json(0);
     json({ message: `ruta sin simular: ${ruta}` }, 404);
   });

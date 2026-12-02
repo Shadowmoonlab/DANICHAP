@@ -4,8 +4,11 @@ import fs from 'node:fs';
 import { enParalelo, TIEMPO_MAX_MS } from './sesion.mjs';
 import { aNumero } from '../../gestion/listas.js';
 
-const LOTE = 1000;   // sincronizar_precios solo escribe lo que cambió: lotes grandes = la mitad de pedidos a la base
+const LOTE = 500;
 const LOTES_SIMULTANEOS = 2;   // con 7 robots a la vez, más guardados en paralelo traban la base (plan gratis)
+// Tope propio del guardado: el corte por tiempo deja de LEER, pero un guardado en curso puede seguir hasta esto más
+// (cortarlo a la mitad dejaba la corrida fallida con todo leído, como pasó el 02/12 a las 20:09)
+const GUARDADO_MAX_MS = 150_000;
 const INTENTOS_CONTEO = 3;   // contar los activos: si la base está cargada (todos los robots guardando a la vez), reintenta
 const ESPERAS_CONTEO_MS = [10_000, 30_000];
 // La base corta cada pedido a los 5 min (statement_timeout de service_role). El robot espera un poco más: si cortara antes,
@@ -22,7 +25,7 @@ function precioValido(v) {
 
 export function env(nombre) {
   const v = process.env[nombre]?.trim();   // un espacio o salto de línea pegado con el secret rompe el login
-  if (!v) throw new Error(`Falta la variable de entorno ${nombre}`);
+  if (!v) throw new Error(`Falta la variable de entorno ${nombre} (secret vacío o sin cargar en GitHub: Settings → Secrets and variables → Actions)`);
   return v;
 }
 
@@ -61,7 +64,8 @@ async function rest(ruta, { method = 'POST', body, prefer, tiempoMs = TIEMPO_BAS
 
 // Errores que no se arreglan reintentando: clave mal, cuenta bloqueada o el sitio pidiendo que bajemos el ritmo.
 // Reintentar justo eso es lo que hace que un distribuidor bloquee la cuenta.
-export const esErrorDefinitivo = err => /^Login rechazado|HTTP (401|403|429)\b/.test(err?.message ?? '');
+// "Falta la variable de entorno": el secret no está cargado en GitHub; reintentarlo es perder 2 minutos.
+export const esErrorDefinitivo = err => /^Login rechazado|^Falta la variable de entorno|HTTP (401|403|429)\b/.test(err?.message ?? '');
 
 // Reintenta ante caídas momentáneas del sitio del distribuidor (espera 30 s y 90 s). Con `hasta` (hora límite del robot)
 // no empieza un reintento que no llega a terminar: sale el error real (más claro que "se cortó por tiempo")
@@ -111,7 +115,7 @@ const esFuncionInexistente = err => /Could not find the function/i.test(err.mess
 // Guarda todas las filas y da de baja lo que el distribuidor ya no lista.
 // Con docs/robots-sincronizar.sql solo se escriben las filas que cambiaron; sin ese SQL todavía aplicado,
 // usa las funciones anteriores (reescribe todo): los robots funcionan igual en los dos casos.
-async function sincronizar(distribuidor, filas, visto, codigosLeidos = filas.map(f => f.codigo), { incompleta, conteo } = {}) {
+async function sincronizar(distribuidor, filas, visto, codigosLeidos = filas.map(f => f.codigo), { incompleta } = {}) {
   // Ordenadas por código: los lotes que van a la vez tocan tramos distintos del índice, siempre en el mismo orden
   filas = [...filas].sort((a, b) => (a.codigo < b.codigo ? -1 : a.codigo > b.codigo ? 1 : 0));
   const lotes = Array.from({ length: Math.ceil(filas.length / LOTE) }, (_, i) => filas.slice(i * LOTE, (i + 1) * LOTE));
@@ -131,7 +135,7 @@ async function sincronizar(distribuidor, filas, visto, codigosLeidos = filas.map
   // El robot cortó la lectura a propósito (por tiempo): se guardó lo leído, pero no se da de baja nada
   if (incompleta) return { cambios, bajas: 0, sinBajas: incompleta };
   // Freno: si el sitio devolvió solo una parte (página que falló, API cortada), no se da de baja el resto del catálogo
-  const activos = await (conteo ?? contarActivos(distribuidor));
+  const activos = await contarActivos(distribuidor);
   if (activos == null || codigosLeidos.length < activos * MINIMO_LEIDO) {
     const motivo = activos == null ? 'no pude contar los activos' : `leí ${codigosLeidos.length} de ${activos} activos`;
     console.warn(`[${distribuidor}] ${motivo}: esta vez no doy de baja ninguno`);
@@ -184,9 +188,8 @@ async function contarActivosUnaVez(distribuidor) {
 export async function correrScraper(distribuidor, scrape) {
   const visto = new Date().toISOString();
   const corte = corteActual = horaDeCorte();
-  // La fila de scraper_runs se abre en paralelo (no se espera para empezar a leer); el conteo de lo que había, también
+  // La fila de scraper_runs se abre en paralelo (no se espera para empezar a leer)
   const corrida = abrirCorrida(distribuidor, visto);
-  const conteo = contarActivos(distribuidor);
   let fase = 'leyendo el sitio';
   let productos = null;
 
@@ -214,7 +217,7 @@ export async function correrScraper(distribuidor, scrape) {
   };
   for (const [evento, fn] of Object.entries(manejadores)) process.on(evento, fn);
   const segundos = Math.round((corte - Date.now()) / 1000);
-  const reloj = Number.isFinite(corte)
+  let reloj = Number.isFinite(corte)
     ? setTimeout(() => cortar(`se cortó por tiempo: pasó los ${segundos} s (${fase})`), Math.max(0, corte - Date.now())) : null;
 
   try {
@@ -248,7 +251,14 @@ export async function correrScraper(distribuidor, scrape) {
     if (sinPrecio.length) console.warn(`[${distribuidor}] ${sinPrecio.length} artículos sin precio: quedan con el precio anterior`);
 
     fase = `guardando ${conPrecio.length} artículos`;
-    const { cambios, bajas, sinBajas } = await sincronizar(distribuidor, conPrecio, visto, filas.map(f => f.codigo), { incompleta, conteo });
+    // Desde acá el corte ya no es el de la lectura: el guardado tiene su propio tope (GUARDADO_MAX_MS más)
+    if (reloj) {
+      clearTimeout(reloj);
+      corteActual = Math.max(corte, Date.now()) + GUARDADO_MAX_MS;
+      reloj = setTimeout(() => cortar(`se cortó por tiempo guardando: el guardado pasó los ${GUARDADO_MAX_MS / 1000} s extra (${fase})`),
+        corteActual - Date.now());
+    }
+    const { cambios, bajas, sinBajas } = await sincronizar(distribuidor, conPrecio, visto, filas.map(f => f.codigo), { incompleta });
     fase = 'registrando el resultado';
 
     // Lectura incompleta (menos del 85 % de lo que había): los precios leídos se guardan, pero la corrida queda
@@ -280,35 +290,26 @@ export async function correrScraper(distribuidor, scrape) {
   }
 }
 
-// Fila de scraper_runs de esta corrida. Se abre sin frenar al robot; si no se pudo crear (base caída un momento), al cerrar
-// se inserta completa. cerrar() corre una sola vez (un segundo llamado devuelve el mismo registro), reintenta 3 veces y nunca
-// falla en silencio: si no pudo registrar, lo dice y el proceso sale con error (el paso "Registrar falla" del workflow la
-// cierra igual).
+// Fila de scraper_runs de esta corrida. Se abre sin frenar al robot, con UN solo intento: si la base tarda y la respuesta
+// se pierde, reintentar duplicaba la fila (02/12: dos filas de Fal, una OK y otra "huérfana" que después quedó fallida).
+// Al cerrar, si no hay id, primero se busca la fila por (distribuidor, inicio) y solo si no existe se inserta completa.
+// cerrar() corre una sola vez (un segundo llamado devuelve el mismo registro), reintenta 3 veces y nunca falla en silencio:
+// si no pudo registrar, lo dice y el proceso sale con error (el paso "Registrar falla" del workflow la cierra igual).
 function abrirCorrida(distribuidor, inicio) {
-  const abierta = (async () => {
-    for (let i = 1; i <= 2; i++) {
-      try {
-        const fila = await rest('scraper_runs?select=id', { body: { distribuidor, inicio }, prefer: 'return=representation', tiempoMs: 15_000 });
-        if (fila?.[0]?.id) return fila[0].id;
-      } catch (err) {
-        console.warn(`[${distribuidor}] no pude abrir la corrida en scraper_runs (${err.message})`);
-      }
-      // ¿Se creó igual y se perdió la respuesta? Entonces se usa esa (si no, quedaría una fila huérfana sin resultado)
-      const ya = await rest(`scraper_runs?select=id&distribuidor=eq.${encodeURIComponent(distribuidor)}&inicio=eq.${encodeURIComponent(inicio)}`,
-        { method: 'GET', tiempoMs: 10_000 }).catch(() => null);
-      if (ya?.[0]?.id) return ya[0].id;
-      if (i < 2) await esperar(2000);
-    }
-    return null;
-  })();
+  const abierta = rest('scraper_runs?select=id', { body: { distribuidor, inicio }, prefer: 'return=representation', tiempoMs: 30_000 })
+    .then(fila => fila?.[0]?.id ?? null)
+    .catch(err => { console.warn(`[${distribuidor}] no pude abrir la corrida en scraper_runs (${err.message}): la registro al terminar`); return null; });
+  const buscar = () => rest(`scraper_runs?select=id&distribuidor=eq.${encodeURIComponent(distribuidor)}&inicio=eq.${encodeURIComponent(inicio)}`,
+    { method: 'GET', tiempoMs: 15_000 }).then(f => f?.[0]?.id ?? null);
   const corrida = {
     cerrando: null,
     cerrar(datos) {
       return (corrida.cerrando ??= (async () => {
-        const id = await abierta;
+        let id = await abierta;
         const fila = { ...datos, fin: new Date().toISOString() };
         for (let i = 1; i <= 3; i++) {
           try {
+            id ??= await buscar().catch(() => null);   // sin poder buscar, se inserta: peor es no registrar
             if (id) await rest(`scraper_runs?id=eq.${id}`, { method: 'PATCH', body: fila, tiempoMs: 15_000 });
             else await rest('scraper_runs', { body: { distribuidor, inicio, ...fila }, prefer: 'return=minimal', tiempoMs: 15_000 });
             return true;

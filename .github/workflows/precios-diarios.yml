@@ -5,7 +5,8 @@ name: Precios diarios de distribuidores
 # A horario: Supabase (pg_cron, docs/gestion-v21.sql) lo dispara a las 06:05 (programada), 12:05 y 18:05 (reintento) con
 # workflow_dispatch, que arranca en segundos. El cron de GitHub queda de respaldo: llegaba entre 7 y 9 HORAS tarde, y ahora
 # solo corre lo que todavía no cargó hoy (si Supabase ya disparó, termina sin hacer nada).
-# Tope: la corrida entera (robots y resúmenes) dura como máximo ~5 minutos; lo que no llega queda para el reintento.
+# Tope: la LECTURA de cada robot termina dentro de los ~5 minutos de la corrida; un guardado ya empezado se deja terminar
+# (hasta 2 min 30 s más: mejor completo que cortado). Lo que no llega queda para el reintento.
 on:
   schedule:
     - cron: '23 9 * * *'   # respaldo de las 06:05 (06:23 hora Argentina, UTC-3)
@@ -53,7 +54,7 @@ jobs:
     if: needs.plan.outputs.lista != '[]'
     name: ${{ matrix.d.slug }}
     runs-on: ubuntu-latest   # Plan B si un sitio bloquea IPs de fuera de Argentina: runs-on: self-hosted (PC del local)
-    timeout-minutes: 8    # solo respaldo: los topes reales los ponen los robots (ROBOT_TIEMPO_MAX_S y CORRIDA_LIMITE)
+    timeout-minutes: 11   # solo respaldo: los topes reales los ponen los robots (ROBOT_TIEMPO_MAX_S y CORRIDA_LIMITE)
     strategy:
       fail-fast: false     # si un distribuidor falla, los demás siguen
       matrix:
@@ -69,11 +70,11 @@ jobs:
         with:
           node-version: 22
 
-      # Tope del robot: 4 min (3 si después va su resumen) y nunca más allá del fin de la corrida (4 min 45 s desde el plan).
-      # Al llegar, guarda lo leído si puede, deja ok=false con el motivo en scraper_runs y queda para el reintento.
+      # Tope de LECTURA del robot: 4 min (3 si después va su resumen) y nunca más allá del fin de la corrida (4 min 45 s desde
+      # el plan). Un guardado que ya empezó no se corta ahí: tiene 2 min 30 s más. Si no llega, deja ok=false con el motivo.
       - name: Robot ${{ matrix.d.slug }}
         if: matrix.d.robot
-        timeout-minutes: 5
+        timeout-minutes: 7
         run: node scrapers/${{ matrix.d.archivo }}.mjs
         # Cada secret por nombre (pasarlos todos juntos GitHub lo marca como posible robo de claves).
         # Distribuidor nuevo con login = sumar acá sus dos líneas.
@@ -121,7 +122,7 @@ jobs:
       - name: Resumen de cuenta ${{ matrix.d.slug }}
         if: ${{ !cancelled() && matrix.d.resumen }}
         continue-on-error: true
-        timeout-minutes: 2
+        timeout-minutes: 3
         run: node scrapers/${{ matrix.d.resumen }}.mjs
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -130,8 +131,7 @@ jobs:
           CROMOSOL_PASSWORD: ${{ secrets.CROMOSOL_PASSWORD }}
           DISTRISUPER_USER: ${{ secrets.DISTRISUPER_USER }}
           DISTRISUPER_PASSWORD: ${{ secrets.DISTRISUPER_PASSWORD }}
-          ROBOT_TIEMPO_MAX_S: '120'                         # lo que quede hasta el fin de la corrida, con este máximo
-          CORRIDA_LIMITE: ${{ needs.plan.outputs.limite }}
+          ROBOT_TIEMPO_MAX_S: '90'   # propio: si el guardado del robot se estiró, el resumen igual tiene su minuto y medio
 
   # En repos públicos GitHub desactiva los workflows programados tras 60 días sin actividad.
   # Volver a habilitarlo por API cada vez que corre reinicia ese contador (mismo método que usa

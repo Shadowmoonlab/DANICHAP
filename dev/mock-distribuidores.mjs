@@ -28,6 +28,10 @@ globalThis.fetch = async (input, init = {}) => {
   const url = String(input);
   const cookie = init.headers?.Cookie ?? '';
 
+  // PRUEBA_GUARDADO_LENTO=ms: la base tarda eso en cada lote de guardado (para probar que el tope no corta un guardado)
+  if (process.env.PRUEBA_GUARDADO_LENTO && url.includes('/rest/v1/rpc/sincronizar_precios')) {
+    await new Promise(ok => setTimeout(ok, Number(process.env.PRUEBA_GUARDADO_LENTO)));
+  }
   if (!conteoFallado && url.includes('/rest/v1/precios_distribuidor?select=codigo&activo=is.true')) {
     conteoFallado = true;
     return new Response(JSON.stringify({ message: 'canceling statement due to statement timeout' }), { status: 500 });

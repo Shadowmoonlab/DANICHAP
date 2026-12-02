@@ -45,7 +45,7 @@ test('si cerrar la corrida falla una vez (corte de red), se reintenta y queda ok
 });
 
 test('si no se pudo crear la fila al empezar, igual queda registrada al terminar (ok=false)', async () => {
-  fallar(/^scraper_runs\?select=id/, 5, 500);
+  fallar(/^scraper_runs\?select=id$/, 5, 500);
   const antes = sb.runs.length;
   await correrScraper('prueba', async () => { throw new Error('caído'); });
   assert.equal(sb.runs.length, antes + 1);
@@ -173,10 +173,50 @@ test('horaDeCorte: ROBOT_TIEMPO_MAX_S desde ahora, sin pasar el fin de la corrid
   } finally { process.env = antes; }
 });
 
-test('el conteo de lo que había se pide al empezar, en paralelo con la lectura (no alarga el final)', async () => {
+test('el conteo de activos va DESPUÉS de guardar (como antes: 10 conteos a la vez al arrancar cargaban la base)', async () => {
   const antes = sb.pedidos.length;
-  await correrScraper('prueba', async () => { await new Promise(ok => setTimeout(ok, 50)); return filas(3); });
+  await correrScraper('prueba', async () => filas(3));
   const rutas = sb.pedidos.slice(antes).map(p => p.ruta);
-  assert.ok(rutas.indexOf('precios_distribuidor') < rutas.indexOf('rpc/sincronizar_precios'), rutas.join(' '));
+  assert.ok(rutas.indexOf('precios_distribuidor') > rutas.indexOf('rpc/sincronizar_precios'), rutas.join(' '));
   assert.equal(ultimo().ok, true, ultimo().error);
+});
+
+test('lotes de 500 (como el código que andaba): 1200 filas → 3 pedidos de guardado', async () => {
+  const antes = sb.pedidos.length;
+  sb.activos = { ...sb.activos };
+  await correrScraper('prueba', async () => filas(1200));
+  const lotes = sb.pedidos.slice(antes).filter(p => p.ruta === 'rpc/sincronizar_precios').map(p => JSON.parse(p.cuerpo).p_rows.length);
+  assert.deepEqual(lotes.sort((x, y) => y - x), [500, 500, 200]);
+});
+
+test('si no se pudo abrir la corrida, al cerrar busca la que se creó igual (no duplica) y la cierra', async () => {
+  // La base crea la fila pero la respuesta se pierde (corte de red después de insertar)
+  const antes = sb.runs.length;
+  sb.cortarDespuesDeInsertar = 1;
+  await correrScraper('prueba', async () => filas(3));
+  assert.equal(sb.runs.length, antes + 1, 'una sola fila para la corrida');
+  assert.equal(ultimo().ok, true, ultimo().error);
+});
+
+test('falta una variable de entorno (secret sin cargar): no se reintenta 3 veces, sale el error enseguida', async () => {
+  const inicio = Date.now();
+  pausas.escala = 1;
+  try {
+    await correrScraper('prueba', async () => { throw new Error('Falta la variable de entorno LIDERCAR_USER'); });
+  } finally { pausas.escala = 0; }
+  assert.ok(Date.now() - inicio < 5000);
+  assert.match(ultimo().error, /^Falta la variable de entorno LIDERCAR_USER/);
+});
+
+test('el tope de tiempo no corta un guardado en curso: lo deja terminar y la corrida queda OK', async () => {
+  const s = await supabaseFalso({ activos: { prueba: 1 } });
+  s.demoraGuardadoMs = 2500;   // la base tarda 2,5 s en cada lote
+  const r = await correrHijo(`
+    import { correrScraper, pausas } from './scrapers/lib/db.mjs';
+    process.env.ROBOT_TIEMPO_MAX_S = '2';
+    await correrScraper('prueba', async () => [{ codigo: 'A', descripcion: 'a', precio_neto: 1 }]);
+  `, s);
+  assert.equal(r.codigo, 0, r.salida);
+  assert.equal(s.runs.at(-1).ok, true, s.runs.at(-1).error);
+  await s.cerrar();
 });

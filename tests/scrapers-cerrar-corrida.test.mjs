@@ -51,3 +51,15 @@ test('una corrida anterior del mismo robot (antes de que arrancara este trabajo)
   assert.equal(runs.length, 2);
   assert.equal(runs[1].ok, false);
 });
+
+test('el robot ya registró OK en este trabajo: no marca nada como fallido ni agrega filas (aunque quede otra abierta)', async () => {
+  const inicio = hace(3);
+  const { codigo, runs } = await cerrar('fal', [
+    { id: 1, distribuidor: 'fal', inicio, fin: hace(1), ok: true, productos: 1494, error: null },
+    { id: 2, distribuidor: 'fal', inicio, fin: null, ok: null, error: null },
+  ]);
+  assert.equal(codigo, 0);
+  assert.equal(runs.length, 2);
+  assert.equal(runs[0].ok, true);
+  assert.equal(runs[1].ok, null);
+});

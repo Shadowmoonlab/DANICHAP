@@ -10,6 +10,8 @@ import { PORTS, PG_SUPERUSER } from './config.mjs';
 
 const RAIZ = fileURLToPath(new URL('..', import.meta.url));
 const SQL = fs.readFileSync(`${RAIZ}docs/gestion-v21.sql`, 'utf8');
+const SQL_B = fs.readFileSync(`${RAIZ}docs/gestion-v21b.sql`, 'utf8');
+const SQL_VIEJO = fs.readFileSync(`${RAIZ}docs/robots-sincronizar.sql`, 'utf8');   // sincronizar_precios de antes de v21b
 const conectar = async () => { const c = new pg.Client({ host: '127.0.0.1', port: PORTS.postgres, database: 'postgres', ...PG_SUPERUSER }); await c.connect(); return c; };
 let fallas = 0;
 const ok = (cond, texto) => { console.log(`  ${cond ? '✅' : '❌'} ${texto}`); if (!cond) fallas++; };
@@ -18,10 +20,12 @@ const db = await conectar();
 const avisos = [];
 db.on('notice', n => avisos.push(n.message));
 
-// 1. Correr el archivo dos veces: no debe fallar ni duplicar nada
-for (const vuelta of [1, 2]) {
-  try { await db.query(SQL); ok(true, `gestion-v21.sql corre sin error (vuelta ${vuelta})`); }
-  catch (e) { ok(false, `gestion-v21.sql vuelta ${vuelta}: ${e.message}`); }
+// 1. Correr cada archivo dos veces: no debe fallar ni duplicar nada
+for (const [nombre, sql] of [['gestion-v21.sql', SQL], ['gestion-v21b.sql', SQL_B]]) {
+  for (const vuelta of [1, 2]) {
+    try { await db.query(sql); ok(true, `${nombre} corre sin error (vuelta ${vuelta})`); }
+    catch (e) { ok(false, `${nombre} vuelta ${vuelta}: ${e.message}`); }
+  }
 }
 const funciones = await db.query(`select count(*)::int n from pg_proc where proname = 'disparar_precios_diarios'`);
 ok(funciones.rows[0].n === 1, 'una sola función disparar_precios_diarios');
@@ -80,6 +84,35 @@ try {
 } finally {
   await a.end(); await b.end();
   await db.query(`delete from public.precios_distribuidor where distribuidor = '_prueba_v21'`);
+}
+
+// 4. v21b: una corrida sin cambios no escribe nada (antes bloqueaba cada fila: reescribía todas las páginas y el WAL)
+const N = 20_000;
+const lote = (ajuste = 0) => JSON.stringify(Array.from({ length: N }, (_, i) =>
+  ({ distribuidor: '_prueba_wal', codigo: `W${i}`, descripcion: `PIEZA ${i}`, precio_lista: 100 + i, precio_neto: 90 + i + (i < 10 ? ajuste : 0) })));
+const sincronizar = async filas => (await db.query('select public.sincronizar_precios($1::jsonb, now()) as n', [filas])).rows[0].n;
+const walDe = async fn => {
+  await db.query('checkpoint');   // como en producción: tras cada checkpoint, la 1ª escritura de una página va entera al WAL
+  const a = (await db.query('select pg_current_wal_lsn() as l')).rows[0].l;
+  const n = await fn();
+  const b = (await db.query('select pg_current_wal_lsn() as l')).rows[0].l;
+  return { n, bytes: Number((await db.query('select pg_wal_lsn_diff($1, $2)::bigint as d', [b, a])).rows[0].d) };
+};
+try {
+  await db.query(SQL_VIEJO);
+  await sincronizar(lote());   // carga inicial
+  const viejo = await walDe(() => sincronizar(lote()));
+  await db.query(SQL_B);
+  const nuevo = await walDe(() => sincronizar(lote()));
+  console.log(`  · ${N} filas sin cambios: antes ${(viejo.bytes / 1e6).toFixed(1)} MB de WAL, con v21b ${(nuevo.bytes / 1e6).toFixed(2)} MB`);
+  ok(viejo.n === 0 && nuevo.n === 0, 'sin cambios: 0 filas guardadas (antes y ahora)');
+  ok(nuevo.bytes < viejo.bytes / 20, 'v21b: una corrida sin cambios casi no escribe (menos de 1/20 que antes)');
+  const cambio = await sincronizar(lote(5));
+  const f0 = (await db.query(`select precio_neto, precio_anterior from public.precios_distribuidor where distribuidor = '_prueba_wal' and codigo = 'W0'`)).rows[0];
+  ok(cambio === 10 && Number(f0.precio_neto) === 95 && Number(f0.precio_anterior) === 90, 'v21b: los 10 precios que cambiaron se guardan, con su precio anterior');
+} finally {
+  await db.query(SQL_B);   // la base local queda con v21 + v21b, como producción
+  await db.query(`delete from public.precios_distribuidor where distribuidor = '_prueba_wal'`);
 }
 
 await db.end();

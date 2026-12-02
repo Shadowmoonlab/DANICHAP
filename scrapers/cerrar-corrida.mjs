@@ -22,12 +22,18 @@ const d = encodeURIComponent(slug);
 // Es la última red: 3 intentos (la base puede no contestar un momento)
 for (let intento = 1; ; intento++) {
   try {
-    const cerradas = await api(`scraper_runs?distribuidor=eq.${d}&fin=is.null&inicio=gte.${desde}`,
-      { method: 'PATCH', body: { ok: false, fin: ahora.toISOString(), error: ERROR }, prefer: 'return=representation' });
-    if (cerradas?.length) {
+    // Primero se mira qué registró el robot en este trabajo. Si registró OK, no se toca nada: el trabajo pudo fallar por
+    // otra cosa (el resumen de cuenta, el tope del trabajo) y esa corrida es buena (02/12: Fal quedaba con una fila fallida
+    // de más al lado de su OK).
+    const recientes = await api(`scraper_runs?select=id,ok&distribuidor=eq.${d}&inicio=gte.${desde}`);
+    if (recientes?.some(r => r.ok === true)) {
+      console.log(`[${slug}] el robot ya registró OK: no se toca nada`);
+    } else if (recientes?.some(r => r.ok == null)) {
+      // Solo las filas abiertas (ok sin dato) de este trabajo
+      await api(`scraper_runs?distribuidor=eq.${d}&ok=is.null&fin=is.null&inicio=gte.${desde}`,
+        { method: 'PATCH', body: { ok: false, fin: ahora.toISOString(), error: ERROR }, prefer: 'return=minimal' });
       console.log(`[${slug}] corrida sin resultado cerrada como fallida`);
     } else {
-      const recientes = await api(`scraper_runs?select=id&distribuidor=eq.${d}&inicio=gte.${desde}`);
       if (!recientes?.length) {
         // El robot ni llegó a abrir su corrida (se cayó al arrancar): sin esta fila el panel no mostraría nada
         await api('scraper_runs', { method: 'POST', body: { distribuidor: slug, inicio: ahora.toISOString(), fin: ahora.toISOString(), ok: false, error: ERROR },

@@ -29,15 +29,23 @@ if (!fs.existsSync(ENV)) {
 async function sql(...consultas) {
   const c = new pg.Client({ host: '127.0.0.1', port: PORTS.postgres, database: 'postgres', ...PG_SUPERUSER });
   await c.connect();
-  try { for (const q of consultas) await c.query(q); } finally { await c.end(); }
+  let ultimo;
+  try { for (const q of consultas) ultimo = await c.query(q); } finally { await c.end(); }
+  return ultimo?.rows;
 }
+// Bytes de WAL escritos desde `desde` (cuánto escribió la base: en el plan gratis el disco tiene cupo por ráfagas)
+const walActual = async () => (await sql('select pg_current_wal_lsn()::text as l'))[0].l;
+const walDesde = async desde => Number((await sql(`select pg_wal_lsn_diff(pg_current_wal_lsn(), '${desde}')::bigint as d`))[0].d);
 
 // --sin-sql-nuevo: como una base de producción donde todavía no se corrió docs/robots-sincronizar.sql
+// --sin-v21b: con el sincronizar_precios de antes de gestion-v21b.sql (bloqueaba y reescribía las filas sin cambios)
 const sinSqlNuevo = process.argv.includes('--sin-sql-nuevo');
+const sinV21b = process.argv.includes('--sin-v21b');
 const SQL_NUEVO = fs.readFileSync(`${RAIZ}docs/robots-sincronizar.sql`, 'utf8');
+const SQL_V21B = fs.readFileSync(`${RAIZ}docs/gestion-v21b.sql`, 'utf8');
 await sql(...(sinSqlNuevo
   ? ['drop function if exists public.sincronizar_precios(jsonb, timestamptz)', 'drop function if exists public.desactivar_ausentes(text, text[])']
-  : [SQL_NUEVO]), `notify pgrst, 'reload schema'`);
+  : sinV21b ? [SQL_NUEVO] : [SQL_NUEVO, SQL_V21B]), `notify pgrst, 'reload schema'`);
 
 // Igual que producción: la API corta a los 8 s y los robots (service_role) tienen su propio límite.
 // Se cierran las conexiones de la API para que tomen la configuración.
@@ -88,7 +96,18 @@ const VUELTAS = [
   // Goicoechea colgado con tope de 8 s: se corta y queda ok=false con el motivo (antes podía quedar ok=null, sin error)
   { ajuste: 4, nombre: 'Goicoechea colgado', robots: ['goicoechea'], env: { PRUEBA_COLGADO: '1', ROBOT_TIEMPO_MAX_S: '8' },
     espera: async r => r.codigo === 1 && r.segundos < 20 && /se cortó por tiempo/.test(await ultimoError('goicoechea')) },
+  // La base tarda 300 ms por lote y el tope es de 4 s: el tope corta la LECTURA, no un guardado en curso (02/12 20:09:
+  // todos leían rápido y el tope los cortaba guardando). Deben terminar OK aunque pasen el tope.
+  { ajuste: 5, nombre: 'guardado lento con tope corto', robots: ['dm', 'distrisuper', 'delviso'],
+    env: { PRUEBA_GUARDADO_LENTO: '300', ROBOT_TIEMPO_MAX_S: '4' },
+    espera: async r => r.codigo === 0 && r.segundos > 4 && (await ultimoError(r.robot)) === '' },
 ];
+// "sin cambios": los 8 robots guardando a la vez no deben escribir casi nada en la base. Antes de gestion-v21b.sql cada
+// corrida bloqueaba (y reescribía) todas las filas: ~150 MB de WAL acá, y en producción gastaba el cupo de disco del plan
+// gratis (corrida del 02/12 20:09: consultas de 10 a 100 s). Con --sin-v21b esta comprobación falla.
+// (Algo se escribe igual: la primera lectura de las filas recién cambiadas marca sus "hint bits" tras el checkpoint.
+// Medido: ~8 MB con v21b contra ~70 MB sin v21b; en una segunda corrida sin cambios, 0 MB.)
+const WAL_MAX_SIN_CAMBIOS = 20e6;
 // Error de la última corrida registrada ('' si quedó ok=true; 'ABIERTA' si quedó ok=null, que nunca debe pasar)
 async function ultimoError(slug) {
   const r = await fetch(`${SUPABASE_URL}/rest/v1/scraper_runs?select=ok,error&distribuidor=eq.${slug}&order=inicio.desc&limit=1`,
@@ -96,9 +115,16 @@ async function ultimoError(slug) {
   return r[0]?.ok == null ? 'ABIERTA' : r[0].ok ? '' : r[0].error;
 }
 for (const v of VUELTAS) {
+  if (v.sinEscrituras) await sql('checkpoint');   // como en producción: la 1ª escritura de cada página después va entera al WAL
+  const wal = await walActual();
   const inicio = Date.now();
   const resultados = await Promise.all((v.robots ?? ROBOTS).map(r => correr(r, v)));
-  console.log(`\nVuelta "${v.nombre}" — ${((Date.now() - inicio) / 1000).toFixed(1)} s en total`);
+  const escrito = await walDesde(wal);
+  console.log(`\nVuelta "${v.nombre}" — ${((Date.now() - inicio) / 1000).toFixed(1)} s en total, ${(escrito / 1e6).toFixed(1)} MB escritos (WAL)`);
+  if (v.sinEscrituras && !sinSqlNuevo && escrito > WAL_MAX_SIN_CAMBIOS) {
+    console.log(`  ❌ sin cambios en los sitios la base escribió ${(escrito / 1e6).toFixed(1)} MB (máximo ${WAL_MAX_SIN_CAMBIOS / 1e6} MB): ¿falta gestion-v21b.sql?`);
+    fallas++;
+  }
   for (const r of resultados) {
     // Sin cambios en el sitio no se reescribe nada (salvo sin docs/robots-sincronizar.sql, que reescribe todo)
     const modoViejo = /guardo con upsert_precios/.test(r.salida);
@@ -113,6 +139,6 @@ for (const v of VUELTAS) {
   }
 }
 
-await sql(`alter role service_role set statement_timeout = '5min'`, SQL_NUEVO);   // la base local queda completa
+await sql(`alter role service_role set statement_timeout = '5min'`, SQL_NUEVO, SQL_V21B);   // la base local queda completa
 console.log(fallas ? `\n❌ ${fallas} corridas fallaron` : '\n✅ Todos los robots guardaron todo');
 process.exit(fallas ? 1 : 0);
