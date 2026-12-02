@@ -75,13 +75,13 @@ async function leer() {
       if (!res.ok) throw new Error(`${ruta} HTTP ${res.status}`);
       return res.json();
     };
-    const porEmpresa = [];
-    for (const empresa of EMPRESAS) porEmpresa.push([empresa, await leerEmpresa(pedirPagina, empresa)]);
+    // Las 4 empresas a la vez (4 pedidos simultáneos, como el robot de precios): antes de a una tardaba ~3 min
+    const porEmpresa = await Promise.all(EMPRESAS.map(async empresa => [empresa, await leerEmpresa(pedirPagina, empresa)]));
     const r = resumenDeTransacciones(porEmpresa);
     console.log(`[resumen cromosol] ${r.datos.comprobantes_leidos} comprobantes leídos (${EMPRESAS.map(e => `empresa ${e}: ${r.datos.por_empresa[e]}`).join(', ')})`);
     return r;
   } finally {
-    await s.pedir('/logout').catch(() => {});   // no dejar la sesión abierta en la cuenta de Daniel
+    await s.pedir('/logout', { intentos: 1, tiempoMs: 10_000 }).catch(() => {});   // no dejar la sesión abierta en la cuenta de Daniel
   }
 }
 

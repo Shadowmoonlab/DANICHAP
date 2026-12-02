@@ -2,14 +2,22 @@ name: Precios diarios de distribuidores
 
 # Corre solo todos los días en servidores de GitHub (gratis en repos públicos). No usa IA.
 # Qué distribuidores corren lo decide scrapers/distribuidores.mjs (activo: true): sumar uno no requiere tocar este archivo.
+# A horario: Supabase (pg_cron, docs/gestion-v21.sql) lo dispara a las 06:05 (programada), 12:05 y 18:05 (reintento) con
+# workflow_dispatch, que arranca en segundos. El cron de GitHub queda de respaldo: llegaba entre 7 y 9 HORAS tarde, y ahora
+# solo corre lo que todavía no cargó hoy (si Supabase ya disparó, termina sin hacer nada).
+# Tope: la corrida entera (robots y resúmenes) dura como máximo ~5 minutos; lo que no llega queda para el reintento.
 on:
-  # Minuto 23 y no en punto: a las horas en punto GitHub está saturado y atrasaba la corrida de las 6 hasta 6 horas
   schedule:
-    - cron: '23 9 * * *'   # 06:23 hora Argentina (UTC-3): todos. GitHub puede atrasarlo unos minutos.
-    - cron: '23 15 * * *'  # 12:23: reintento solo de los que fallaron (sitio caído, etc.)
-    - cron: '23 21 * * *'  # 18:23: último reintento del día
-  workflow_dispatch:       # botón "Run workflow" para correrlo a mano
+    - cron: '23 9 * * *'   # respaldo de las 06:05 (06:23 hora Argentina, UTC-3)
+    - cron: '23 15 * * *'  # respaldo del reintento de las 12:05
+    - cron: '23 21 * * *'  # respaldo del reintento de las 18:05
+  workflow_dispatch:       # botón "Run workflow" (completa) y los disparos de Supabase (programada / reintento)
     inputs:
+      modo:
+        description: 'completa = todos; programada = la de las 06:05 (sin repetir los que cargaron hace poco); reintento = solo los que no cargaron hoy'
+        type: choice
+        options: [completa, programada, reintento]
+        default: completa
       forzar:
         description: 'Probar también las cuentas que hoy dieron clave rechazada (después de cambiar la clave en Secrets)'
         type: boolean
@@ -27,27 +35,33 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       lista: ${{ steps.plan.outputs.lista }}
+      limite: ${{ steps.plan.outputs.limite }}   # fin de la corrida entera (ms): ningún robot ni resumen pasa de ahí
     steps:
       - uses: actions/checkout@v5
       - id: plan
         run: node scrapers/plan.mjs
         env:
-          SOLO_PENDIENTES: ${{ github.event_name == 'schedule' && github.event.schedule != '23 9 * * *' }}
+          MODO: ${{ github.event_name == 'schedule' && 'respaldo' || inputs.modo || 'completa' }}
           FORZAR: ${{ github.event_name == 'workflow_dispatch' && inputs.forzar }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
 
+  # Un trabajo por distribuidor: el robot de precios y, después (misma cuenta: nunca dos sesiones a la vez), su resumen
+  # de cuenta corriente si le toca hoy. Todos en paralelo, sin esperar a los demás.
   scrape:
     needs: plan
     if: needs.plan.outputs.lista != '[]'
     name: ${{ matrix.d.slug }}
     runs-on: ubuntu-latest   # Plan B si un sitio bloquea IPs de fuera de Argentina: runs-on: self-hosted (PC del local)
-    timeout-minutes: 45   # Cromosol (~130.000 códigos por API) puede tardar; cada robot tarda 1-2 min; si uno se cuelga no frena a los demás ni al reintento
+    timeout-minutes: 8    # solo respaldo: los topes reales los ponen los robots (ROBOT_TIEMPO_MAX_S y CORRIDA_LIMITE)
     strategy:
       fail-fast: false     # si un distribuidor falla, los demás siguen
       matrix:
         d: ${{ fromJSON(needs.plan.outputs.lista) }}
     steps:
+      - name: Anotar inicio del trabajo
+        run: echo "INICIO_TRABAJO=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
 
       # Sin npm install: los robots solo usan Node y la planilla de vendor/ (arranca en segundos)
@@ -55,7 +69,11 @@ jobs:
         with:
           node-version: 22
 
+      # Tope del robot: 4 min (3 si después va su resumen) y nunca más allá del fin de la corrida (4 min 45 s desde el plan).
+      # Al llegar, guarda lo leído si puede, deja ok=false con el motivo en scraper_runs y queda para el reintento.
       - name: Robot ${{ matrix.d.slug }}
+        if: matrix.d.robot
+        timeout-minutes: 5
         run: node scrapers/${{ matrix.d.archivo }}.mjs
         # Cada secret por nombre (pasarlos todos juntos GitHub lo marca como posible robo de claves).
         # Distribuidor nuevo con login = sumar acá sus dos líneas.
@@ -84,30 +102,27 @@ jobs:
           CROMOSOL_PASSWORD: ${{ secrets.CROMOSOL_PASSWORD }}
           PRIMERAALT_USER: ${{ secrets.PRIMERAALT_USER }}
           PRIMERAALT_PASSWORD: ${{ secrets.PRIMERAALT_PASSWORD }}
+          LIDERCAR_USER: ${{ secrets.LIDERCAR_USER }}
+          LIDERCAR_PASSWORD: ${{ secrets.LIDERCAR_PASSWORD }}
+          ROBOT_TIEMPO_MAX_S: ${{ matrix.d.resumen && '180' || '240' }}
+          CORRIDA_LIMITE: ${{ needs.plan.outputs.limite }}
 
-  # Resumen de cuenta corriente de cada proveedor (lo que dice que le debés → tabla resumenes_proveedor), una vez por día:
-  # en la corrida de las 06:23 (o a mano), DESPUÉS de los robots de precios (es la misma cuenta: no se entra dos veces a la vez)
-  # y sin afectarlos: si falla, los precios ya se cargaron y la corrida no queda en rojo (continue-on-error).
-  resumenes:
-    needs: [plan, scrape]
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || github.event.schedule == '23 9 * * *') }}
-    name: ${{ matrix.robot }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    continue-on-error: true
-    strategy:
-      fail-fast: false
-      matrix:
-        robot: [resumen-cromosol, resumen-distrisuper]
-    steps:
-      - uses: actions/checkout@v5
+      # Si el robot se cayó, lo cortó el tiempo o GitHub lo canceló sin que llegara a registrarlo: queda ok=false con el motivo
+      - name: Registrar falla
+        if: ${{ (failure() || cancelled()) && matrix.d.robot }}
+        timeout-minutes: 1
+        run: node scrapers/cerrar-corrida.mjs ${{ matrix.d.slug }}
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
 
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-
-      - name: Robot ${{ matrix.robot }}
-        run: node scrapers/${{ matrix.robot }}.mjs
+      # Resumen de cuenta corriente (lo que el proveedor dice que le debés → resumenes_proveedor), una vez por día, después
+      # del robot de precios de la misma cuenta. Si falla, los precios ya se cargaron y el trabajo no queda en rojo.
+      - name: Resumen de cuenta ${{ matrix.d.slug }}
+        if: ${{ !cancelled() && matrix.d.resumen }}
+        continue-on-error: true
+        timeout-minutes: 2
+        run: node scrapers/${{ matrix.d.resumen }}.mjs
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
@@ -115,6 +130,8 @@ jobs:
           CROMOSOL_PASSWORD: ${{ secrets.CROMOSOL_PASSWORD }}
           DISTRISUPER_USER: ${{ secrets.DISTRISUPER_USER }}
           DISTRISUPER_PASSWORD: ${{ secrets.DISTRISUPER_PASSWORD }}
+          ROBOT_TIEMPO_MAX_S: '120'                         # lo que quede hasta el fin de la corrida, con este máximo
+          CORRIDA_LIMITE: ${{ needs.plan.outputs.limite }}
 
   # En repos públicos GitHub desactiva los workflows programados tras 60 días sin actividad.
   # Volver a habilitarlo por API cada vez que corre reinicia ese contador (mismo método que usa

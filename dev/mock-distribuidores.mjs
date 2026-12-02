@@ -6,11 +6,15 @@ const XLSX = createRequire(import.meta.url)('../vendor/xlsx-0.20.3.full.min.js')
 const real = globalThis.fetch;
 const json = (o, h = {}) => new Response(JSON.stringify(o), { status: 200, headers: { 'Content-Type': 'application/json', ...h } });
 const html = (t, h = {}) => new Response(t, { status: 200, headers: { 'Content-Type': 'text/html', ...h } });
-const N = { goicoechea: 70_459, prPaginas: 795, distrisuper: 25_116, fal: 1_612, dm: 32_370, delviso: 11_859, oteroGrupos: 300 };
+const N = { goicoechea: 70_459, prPaginas: 795, distrisuper: 25_116, fal: 1_612, dm: 32_370, delviso: 11_859, oteroGrupos: 300, lidercarPaginas: 120 };
 // Cada corrida cambia algunos precios, como pasa en la realidad
 const ajuste = Number(process.env.PRUEBA_VUELTA || 0);
 // PRUEBA_CORTE=1: el sitio devuelve solo el 30 % (página caída a mitad de camino): el robot no debe dar de baja el resto
 const parte = n => (process.env.PRUEBA_CORTE ? Math.floor(n * 0.3) : n);
+// PRUEBA_FALLA_CONTEO=1: la base no contesta el primer conteo de activos (cargada): el robot debe reintentar, no rendirse
+let conteoFallado = !process.env.PRUEBA_FALLA_CONTEO;
+// PRUEBA_LENTO=1: el sitio de PR tarda 300 ms por página (para probar el corte por tiempo con lo leído guardado)
+// PRUEBA_COLGADO=1: la lista de Goicoechea no contesta nunca (para probar el tope ROBOT_TIEMPO_MAX_S)
 
 const falXlsx = (() => {
   const filas = [['Codigo', 'Descripcion', 'Precio', 'Familia']];
@@ -24,11 +28,17 @@ globalThis.fetch = async (input, init = {}) => {
   const url = String(input);
   const cookie = init.headers?.Cookie ?? '';
 
+  if (!conteoFallado && url.includes('/rest/v1/precios_distribuidor?select=codigo&activo=is.true')) {
+    conteoFallado = true;
+    return new Response(JSON.stringify({ message: 'canceling statement due to statement timeout' }), { status: 500 });
+  }
+
   if (url.startsWith('https://goicoechea.com.ar')) {
     if (url.endsWith('.com.ar/')) return html('<html></html>', { 'Set-Cookie': 'PHPSESSID=s1; path=/' });
     if (url.includes('/account/log/logout')) return html('');
     if (url.includes('/account/log/login')) return json({ success: cookie.includes('PHPSESSID=s1') });
     if (url.includes('/exportExcel/8/csv')) {
+      if (process.env.PRUEBA_COLGADO) return new Promise(() => {});
       const l = ['Codigo|Descripcion|Marca|Linea|Precio Lista|Precio Neto'];
       for (let i = 0; i < parte(N.goicoechea); i++) l.push(`G${i}|ARTICULO ${i}|MARCA${i % 7}|LINEA${i % 5}|${1000 + i + ajuste},50|${800 + i + ajuste},40`);
       return new Response(l.join('\r\n'), { status: 200 });
@@ -38,10 +48,23 @@ globalThis.fetch = async (input, init = {}) => {
   if (url.startsWith('https://prautopartes.com.ar/api/Login')) return json({ token: 'pr' });
   if (url.startsWith('https://prautopartes.com.ar/api/Articulos/Buscar')) {
     const { pagina } = JSON.parse(init.body);
-    await new Promise(ok => setTimeout(ok, 30));   // latencia del sitio
+    await new Promise(ok => setTimeout(ok, process.env.PRUEBA_LENTO ? 300 : 30));   // latencia del sitio
     const items = pagina > N.prPaginas ? [] : Array.from({ length: 36 }, (_, i) =>
       ({ codigo: `PR${pagina}-${i}`, descripcion: `PIEZA ${pagina}-${i}`, marca: 'M', rubro: 'R', precioLista: 100 + ajuste, precioCosto: 80 + ajuste }));
     return json({ totalPages: N.prPaginas, currentPage: pagina, items });
+  }
+
+  // Lidercar: misma clase de API que PR (Login/authenticate + Articulos/Buscar con totalPage), 25 artículos por página
+  if (url === 'https://lidercar.com.ar/api/Login/authenticate') {
+    const b = JSON.parse(init.body);
+    return b.user && b.password ? json({ token: 'lc', userName: 'x', expire: '2099-01-01' }) : new Response('{}', { status: 400 });
+  }
+  if (url === 'https://lidercar.com.ar/api/Articulos/Buscar') {
+    if (init.headers?.Authorization !== 'Bearer lc') return new Response('no', { status: 401 });
+    const { pagina } = JSON.parse(init.body);
+    const items = pagina > N.lidercarPaginas ? [] : Array.from({ length: 25 }, (_, i) => ({ codigo: `LC${pagina}-${i}`,
+      descripcion: `OPTICA ${pagina}-${i}`, marca: 'LIDER', rubro: 'Opticas', precioLista: 900 + ajuste, precioCosto: 700 + ajuste, coeficiente: 1.4 }));
+    return json({ items, totalPage: N.lidercarPaginas, currentPage: pagina });
   }
 
   if (url.startsWith('https://apidistri.distrisuper.com/api/auth/login')) return json({ access_token: 'ds' });
@@ -105,7 +128,8 @@ globalThis.fetch = async (input, init = {}) => {
     }
   }
 
-  if (/goicoechea|distrisuper|appspot|autopartesfal|dropbox|prautopartes|dmcompras|otero|delviso/.test(url)) {
+  // (la base local no cuenta: "distribuidor=eq.otero" en la URL del conteo no es el sitio de Otero)
+  if (!url.includes('/rest/v1/') && /goicoechea|distrisuper|appspot|autopartesfal|dropbox|prautopartes|dmcompras|otero|delviso|lidercar/.test(url)) {
     throw new Error(`Sitio sin simular en la prueba: ${url}`);
   }
   return real(input, init);

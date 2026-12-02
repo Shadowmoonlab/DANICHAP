@@ -9,7 +9,7 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 const SIMULTANEOS = 8;   // páginas a la vez (36 por página, sin opción de más): más pedidos arriesgan que bloqueen la cuenta
 const MAX_PAGINAS = 3000;
 
-async function api(ruta, body, token) {
+async function api(ruta, body, token, tiempoMs = TIEMPO_MAX_MS) {
   const res = await fetch(`${BASE}/api/${ruta}`, {
     method: 'POST',
     headers: {
@@ -18,7 +18,7 @@ async function api(ruta, body, token) {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(TIEMPO_MAX_MS),   // un sitio colgado no traba el robot hasta que GitHub lo corta
+    signal: AbortSignal.timeout(tiempoMs),   // un sitio colgado no traba el robot hasta que GitHub lo corta
   });
   if (!res.ok) throw new Error(`${ruta} HTTP ${res.status}`);
   return res.json();
@@ -55,16 +55,22 @@ function mapear(it) {
   };
 }
 
-async function scrape() {
+// `hasta`: hora en que hay que dejar de pedir páginas para llegar a guardar antes del corte del robot (ROBOT_TIEMPO_MAX_S).
+// Si se llega, devuelve lo leído marcado como incompleto: se guarda, no se da de baja nada y queda para el reintento.
+async function scrape({ hasta = Infinity } = {}) {
+  let cortado = false;
+  const aTiempo = () => !(cortado ||= Date.now() > hasta);
   const login = await api('Login/authenticate', { user: env('PR_USER'), password: env('PR_PASSWORD') });
   if (!login?.token) throw new Error('Login rechazado: revisar PR_USER / PR_PASSWORD');
 
   // No se confía en el total que informa la API (la 1ª corrida trajo solo 1 página de 36):
   // se piden páginas hasta que vengan vacías o repitan artículos ya vistos.
+  // Cerca del corte cada pedido tiene menos margen (nunca más de 10 s pasada la hora): uno lento no se come el guardado
+  const tiempo = () => Math.max(5_000, Math.min(TIEMPO_MAX_MS, hasta + 10_000 - Date.now()));
   const pagina = n => api('Articulos/Buscar', {
     idMarcas: 0, idRubros: 0, busqueda: '', pagina: n,
     isNovedades: false, isOfertas: false, equivalencia: '',
-  }, login.token);
+  }, login.token, tiempo());
 
   const primera = await pagina(1);
   if (!Array.isArray(primera?.items)) throw new Error(`Articulos/Buscar: formato inesperado ${JSON.stringify(primera).slice(0, 300)}`);
@@ -87,20 +93,27 @@ async function scrape() {
 
   // Las páginas que informa la API, en paralelo sin esperas entre tandas
   const informadas = Math.min(Number(primera.totalPages) || 1, MAX_PAGINAS);
-  const reintentar = n => pagina(n).catch(() => pagina(n));
+  const reintentar = n => pagina(n).catch(err => (Date.now() < hasta ? pagina(n) : Promise.reject(err)));
+  // Una página que falla pasada la hora no tira abajo lo leído: se corta ahí y se guarda lo que hay
+  const leer = async n => {
+    try { return (await reintentar(n)).items ?? []; }
+    catch (err) { if (Date.now() < hasta) throw err; cortado = true; return []; }
+  };
   await enParalelo(Array.from({ length: informadas - 1 }, (_, i) => i + 2), SIMULTANEOS,
-    async n => sumar((await reintentar(n)).items ?? []));
+    async n => { if (aTiempo()) sumar(await leer(n)); });
   console.log(`[pr] ${informadas} páginas: ${filas.length} artículos`);
 
   // Por si la API informa menos páginas de las que tiene: seguir de a tandas hasta que no aparezca nada nuevo
-  for (let desde = informadas + 1; desde <= MAX_PAGINAS; desde += SIMULTANEOS) {
-    const tanda = await Promise.all(Array.from({ length: SIMULTANEOS }, (_, i) => reintentar(desde + i)));
-    if (sumar(tanda.flatMap(r => r.items ?? [])) === 0) break;
+  for (let desde = informadas + 1; desde <= MAX_PAGINAS && aTiempo(); desde += SIMULTANEOS) {
+    const tanda = await Promise.all(Array.from({ length: SIMULTANEOS }, (_, i) => leer(desde + i)));
+    if (sumar(tanda.flat()) === 0) break;
   }
   console.log(`[pr] total: ${filas.length} artículos`);
 
   // Un mismo código puede repetirse entre páginas: me quedo con el último
-  return [...new Map(filas.filter(f => f.codigo).map(f => [f.codigo, f])).values()];
+  const unicas = [...new Map(filas.filter(f => f.codigo).map(f => [f.codigo, f])).values()];
+  if (cortado) unicas.incompleta = `se cortó por tiempo con ${unicas.length} artículos leídos de ~${informadas * 36}`;
+  return unicas;
 }
 
 await correrScraper('prautopartes', scrape);

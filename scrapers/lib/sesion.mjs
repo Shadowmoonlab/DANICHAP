@@ -25,7 +25,8 @@ export function crearSesion(base, { headers: fijos = {} } = {}) {
   }
   const conCookies = h => (cookies.size ? { ...h, Cookie: [...cookies].map(([k, v]) => `${k}=${v}`).join('; ') } : h);
 
-  async function pedir(ruta, { method = 'GET', form, json, headers = {}, intentos = 3, redirect = 'follow' } = {}) {
+  // tiempoMs: máximo para este pedido (incluye bajar el cuerpo); por defecto TIEMPO_MAX_MS
+  async function pedir(ruta, { method = 'GET', form, json, headers = {}, intentos = 3, redirect = 'follow', tiempoMs = TIEMPO_MAX_MS } = {}) {
     const url = new URL(ruta, base).toString();
     const h = { 'User-Agent': UA, Accept: '*/*', ...fijos, ...headers };
     let body;
@@ -33,13 +34,14 @@ export function crearSesion(base, { headers: fijos = {} } = {}) {
     if (json) { body = JSON.stringify(json); h['Content-Type'] = 'application/json'; }
     for (let i = 1; ; i++) {
       try {
-        let res = await fetch(url, { method, headers: conCookies(h), body, redirect: 'manual', signal: AbortSignal.timeout(TIEMPO_MAX_MS) });
+        const senal = AbortSignal.timeout(tiempoMs);
+        let res = await fetch(url, { method, headers: conCookies(h), body, redirect: 'manual', signal: senal });
         guardarCookies(res);
         // Sigue las redirecciones a mano: fetch descarta el Set-Cookie de los 302 (PHP suele renovar la sesión ahí)
         for (let saltos = 0; redirect === 'follow' && res.status >= 300 && res.status < 400 && res.headers.get('location') && saltos < 10; saltos++) {
           const destino = new URL(res.headers.get('location'), res.url || url).toString();
           const { 'Content-Type': _, ...sinCuerpo } = h;
-          res = await fetch(destino, { headers: conCookies(sinCuerpo), redirect: 'manual', signal: AbortSignal.timeout(TIEMPO_MAX_MS) });
+          res = await fetch(destino, { headers: conCookies(sinCuerpo), redirect: 'manual', signal: senal });
           guardarCookies(res);
         }
         if (res.status === 429) {

@@ -11,6 +11,7 @@ import { leerCsv } from './lib/planilla.mjs';
 const BASE = 'https://goicoechea.com.ar';
 const AJAX = { 'X-Requested-With': 'XMLHttpRequest' };
 const MINIMO_CSV = 10_000;
+const CSV_TIEMPO_MS = 150_000;
 
 async function scrape() {
   const s = crearSesion(BASE);
@@ -23,7 +24,9 @@ async function scrape() {
   }
 
   try {
-    const archivo = await s.binario('/account/downloads/exportExcel/8/csv');
+    // El sitio arma la lista (~70.000 precios del cliente) al pedirla: puede tardar más que un pedido común. Un solo intento
+    // con más margen: antes eran 3 intentos de 60 s (3 descargas pesadas seguidas) y la corrida del 02/12 se fue en eso
+    const archivo = await s.binario('/account/downloads/exportExcel/8/csv', { tiempoMs: CSV_TIEMPO_MS, intentos: 1 });
     let texto = archivo.toString('utf8');
     if (texto.includes('�')) texto = archivo.toString('latin1');
     if (/^\s*<(!doctype|html)/i.test(texto)) throw new Error('el sitio devolvió una página en vez de la lista CSV');
@@ -34,7 +37,8 @@ async function scrape() {
     console.log(`[goicoechea] CSV: ${filas.length} artículos`);
     return [...new Map(filas.map(f => [f.codigo, f])).values()];
   } finally {
-    await s.pedir('/account/log/logout').catch(() => {});   // no dejar sesiones abiertas en la cuenta de Daniel
+    // No dejar sesiones abiertas en la cuenta de Daniel (un intento corto: un logout colgado no se come el tiempo del robot)
+    await s.pedir('/account/log/logout', { intentos: 1, tiempoMs: 10_000 }).catch(() => {});
   }
 }
 

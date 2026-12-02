@@ -18,6 +18,9 @@ export const BASE = 'http://slaweb.cromosol.com';
 export const API = { Accept: 'application/json, text/javascript, */*; q=0.01', 'X-Requested-With': 'XMLHttpRequest' };
 const TAMANIOS = [500, 200, 108, 36];   // 36/72/108 son los que ofrece la web; si no acepta uno grande se baja
 const SIMULTANEOS = 4;
+// Líneas que se leen a la vez (cada una con hasta SIMULTANEOS páginas): como mucho 8 pedidos simultáneos al sitio.
+// De a una línea, las ~cientos de búsquedas cortas se hacían en fila y el robot tardaba 1,5 a 10 min.
+const LINEAS_SIMULTANEAS = 2;
 const INTENTOS_PAGINA = 3;
 const NOMBRE_MAX = 200;
 // En la muestra (página 0) 36 aplicaciones eran 25 códigos (0,69). Se exige mucho menos (0,15) por si en otras partes
@@ -226,7 +229,7 @@ export function opcionesDe(html, nombre) {
  * 'filters[line]=…&' (+ 'filters[vehicleBrand]=…&'). Si el total entra en una búsqueda, la lee entera de una.
  */
 export async function recorrerPorTramos(pedir, { lineas = [], marcas = [], alHits = () => {}, log = console.log,
-  limite = LIMITE_VENTANA, ...op } = {}) {
+  limite = LIMITE_VENTANA, lineasSimultaneas = LINEAS_SIMULTANEAS, ...op } = {}) {
   const sonda = await recorrerCatalogo((p, s) => pedir(p, s, ''), { ...op, log, soloSondear: true });
   const { total, size } = sonda;
   if (total <= limite) {
@@ -255,13 +258,16 @@ export async function recorrerPorTramos(pedir, { lineas = [], marcas = [], alHit
   };
 
   let hechas = 0;
-  for (const linea of lineas) {
+  const leerLinea = async linea => {
     await leerTramo(q('line', linea), linea, async n => {
       log(`[cromosol] la línea "${linea}" tiene ${n}: la parto por marca de vehículo`);
       for (const marca of marcas) await leerTramo(q('line', linea) + q('vehicleBrand', marca), `${linea} / ${marca}`);
     });
     if (++hechas % 50 === 0) log(`[cromosol] líneas ${hechas}/${lineas.length}: ${leidos} aplicaciones leídas`);
-  }
+  };
+  // La primera sola (comprueba que el filtro filtra); el resto de a `lineasSimultaneas`
+  await leerLinea(lineas[0]);
+  await enParalelo(lineas.slice(1), lineasSimultaneas, leerLinea);
   if (recortados.length) log(`[cromosol] AVISO: quedaron recortados en ${limite}: ${recortados.join(', ')}`);
   return { total, size, paginas: tramos, leidos, corte: null, tramos, recortados };
 }
@@ -361,7 +367,7 @@ async function scrape() {
     controlar({ ...lectura, codigos: filas.length });
     return filas;
   } finally {
-    await s.pedir('/logout').catch(() => {});   // no dejar la sesión abierta en la cuenta de Daniel
+    await s.pedir('/logout', { intentos: 1, tiempoMs: 10_000 }).catch(() => {});   // no dejar la sesión abierta en la cuenta de Daniel
   }
 }
 

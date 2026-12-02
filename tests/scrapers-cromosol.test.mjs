@@ -216,3 +216,20 @@ test('recorrerPorTramos: si todo entra en una búsqueda la lee de una vez', asyn
   assert.equal(r.leidos, 900);
   assert.equal(r.tramos, 1);
 });
+
+test('recorrerPorTramos: lee varias líneas a la vez (acotado) sin perder ni repetir', async () => {
+  const srv = servidorConTope();
+  let enCurso = 0, maximo = 0;
+  const lento = async (page, size, filtro) => {
+    enCurso++; maximo = Math.max(maximo, enCurso);
+    await new Promise(ok => setTimeout(ok, 5));
+    try { return await srv.pedir(page, size, filtro); } finally { enCurso--; }
+  };
+  const mapa = new Map();
+  const r = await recorrerPorTramos(lento, { lineas: ['A', 'B', 'C'], marcas: ['Ford', 'Fiat', 'Chevrolet'],
+    alHits: h => agruparHits(h, mapa), log: sinLog, esperaMs: 0, simultaneos: 2, lineasSimultaneas: 2 });
+  assert.equal(r.leidos, 25000);
+  assert.equal(mapa.size, 25000);
+  assert.ok(maximo > 2, `máximo de pedidos a la vez: ${maximo}`);
+  assert.ok(maximo <= 4, `máximo de pedidos a la vez: ${maximo}`);
+});
