@@ -42,6 +42,10 @@ const SITIOS = {
     inicio: 'https://www.laprimeraalternativa.com.ar/login/',
     user: 'PRIMERAALT_USER', pass: 'PRIMERAALT_PASSWORD',
   },
+  lidercar: {   // Angular (SPA): /login y luego el catálogo de artículos
+    inicio: 'https://lidercar.com.ar/login',
+    user: 'LIDERCAR_USER', pass: 'LIDERCAR_PASSWORD',
+  },
   distrisuper: {   // Next.js; API en /api/auth/login
     inicio: 'https://lupa.distrisuper.com/',
     // El chip de saldo abre el detalle de pagos (otra app); el saldo e impagos vienen de /ctacte/{cliente}

@@ -11,7 +11,7 @@ on:
         required: true
         default: todos
         type: choice
-        options: [todos, resumenes, delviso, cromosol, otero, prautopartes, goicoechea, tytsa, primeraalternativa, distrisuper, distriferr, fal, dm]
+        options: [todos, resumenes, delviso, cromosol, otero, prautopartes, goicoechea, tytsa, primeraalternativa, lidercar, distrisuper, distriferr, fal, dm]
 
 jobs:
   explorar:
@@ -21,7 +21,7 @@ jobs:
       fail-fast: false     # si un sitio falla, los demás siguen
       matrix:
         # "resumenes": solo los que tienen resumen de cuenta en la web (cuenta corriente de proveedores)
-        sitio: ${{ inputs.sitio == 'todos' && fromJSON('["delviso","cromosol","otero","goicoechea","tytsa","primeraalternativa","distrisuper","distriferr","fal","dm","prautopartes"]') || inputs.sitio == 'resumenes' && fromJSON('["cromosol","distrisuper","prautopartes","dm","delviso","goicoechea"]') || fromJSON(format('["{0}"]', inputs.sitio)) }}
+        sitio: ${{ inputs.sitio == 'todos' && fromJSON('["delviso","cromosol","otero","goicoechea","tytsa","primeraalternativa","lidercar","distrisuper","distriferr","fal","dm","prautopartes"]') || inputs.sitio == 'resumenes' && fromJSON('["cromosol","distrisuper","prautopartes","dm","delviso","goicoechea"]') || fromJSON(format('["{0}"]', inputs.sitio)) }}
     steps:
       - uses: actions/checkout@v5
 
@@ -50,6 +50,8 @@ jobs:
           TYTSA_PASSWORD: ${{ secrets.TYTSA_PASSWORD }}
           PRIMERAALT_USER: ${{ secrets.PRIMERAALT_USER }}
           PRIMERAALT_PASSWORD: ${{ secrets.PRIMERAALT_PASSWORD }}
+          LIDERCAR_USER: ${{ secrets.LIDERCAR_USER }}
+          LIDERCAR_PASSWORD: ${{ secrets.LIDERCAR_PASSWORD }}
           DISTRISUPER_USER: ${{ secrets.DISTRISUPER_USER }}
           DISTRISUPER_PASSWORD: ${{ secrets.DISTRISUPER_PASSWORD }}
           DM_EMAIL: ${{ secrets.DM_EMAIL }}
