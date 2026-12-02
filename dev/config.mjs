@@ -67,6 +67,7 @@ export const MIGRACIONES = [
   'docs/gestion-v20.sql',
   'docs/gestion-v21.sql',
   'docs/gestion-v21b.sql',
+  'docs/gestion-v21c.sql',
 ];
 export const SEED = 'dev/seed.sql';
 
