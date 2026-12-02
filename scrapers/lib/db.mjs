@@ -306,7 +306,11 @@ function abrirCorrida(distribuidor, inicio) {
     cerrar(datos) {
       return (corrida.cerrando ??= (async () => {
         let id = await abierta;
-        const fila = { ...datos, fin: new Date().toISOString() };
+        // Un error puede traer bytes binarios (p.ej. un ZIP leído como texto): Postgres rechaza \u0000 ("unsupported Unicode
+        // escape sequence") y la corrida quedaba sin registrar. Se guardan solo caracteres imprimibles.
+        const limpio = typeof datos.error === 'string'
+          ? datos.error.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F�]/g, '').slice(0, 4000) : datos.error;
+        const fila = { ...datos, error: limpio, fin: new Date().toISOString() };
         for (let i = 1; i <= 3; i++) {
           try {
             id ??= await buscar().catch(() => null);   // sin poder buscar, se inserta: peor es no registrar

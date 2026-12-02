@@ -7,6 +7,17 @@
 import { correrScraper, env } from './lib/db.mjs';
 import { crearSesion } from './lib/sesion.mjs';
 import { leerCsv } from './lib/planilla.mjs';
+import { createRequire } from 'node:module';
+
+const XLSX = createRequire(import.meta.url)('../vendor/xlsx-0.20.3.full.min.js');
+
+// Saca el primer .csv de un ZIP (el lector ZIP de SheetJS ya está en vendor/: sin dependencias nuevas)
+export function csvDelZip(buffer) {
+  const zip = XLSX.CFB.read(buffer, { type: 'buffer' });
+  const entrada = zip.FileIndex.find(e => e.type === 2 && /\.csv$/i.test(e.name) && e.content?.length);
+  if (!entrada) throw new Error(`el ZIP de la lista no trae un .csv (trae: ${zip.FileIndex.map(e => e.name).filter(Boolean).join(', ').slice(0, 200)})`);
+  return Buffer.from(entrada.content);
+}
 
 const BASE = 'https://goicoechea.com.ar';
 const AJAX = { 'X-Requested-With': 'XMLHttpRequest' };
@@ -26,7 +37,9 @@ async function scrape() {
   try {
     // El sitio arma la lista (~70.000 precios del cliente) al pedirla: puede tardar más que un pedido común. Un solo intento
     // con más margen: antes eran 3 intentos de 60 s (3 descargas pesadas seguidas) y la corrida del 02/12 se fue en eso
-    const archivo = await s.binario('/account/downloads/exportExcel/8/csv', { tiempoMs: CSV_TIEMPO_MS, intentos: 1 });
+    let archivo = await s.binario('/account/downloads/exportExcel/8/csv', { tiempoMs: CSV_TIEMPO_MS, intentos: 1 });
+    // Desde 12/2026 el sitio manda el CSV comprimido en un ZIP ("PK…" con codigo_corrido_csv_NNNNNN.csv adentro)
+    if (archivo[0] === 0x50 && archivo[1] === 0x4b) archivo = csvDelZip(archivo);
     let texto = archivo.toString('utf8');
     if (texto.includes('�')) texto = archivo.toString('latin1');
     if (/^\s*<(!doctype|html)/i.test(texto)) throw new Error('el sitio devolvió una página en vez de la lista CSV');
