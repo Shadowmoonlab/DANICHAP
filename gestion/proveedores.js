@@ -2,12 +2,14 @@
 import {
   $, h, icon, vacio, db, toast, money, fecha, estado, DIAS, cargarProveedores, openModal, closeModal, confirmar,
   registrarVista, cargarSheetJS, unaVez, leerTextoPdf, mesListaDe, bloquearModal, errorAmigable, linkWhatsApp,
-} from './core.js?v=46';
-import { parsearLibro, filasDePdf, aFilasDePrecio, mesDeLista, mesCorto, separarPreciosRaros } from './listas.js?v=46';
-import { numeroAR } from './texto.js?v=46';
-import { estadoPrecios } from './robots.js?v=46';
+} from './core.js?v=47';
+import { parsearLibro, filasDePdf, aFilasDePrecio, mesDeLista, mesCorto, separarPreciosRaros } from './listas.js?v=47';
+import { numeroAR } from './texto.js?v=47';
+import { estadoPrecios } from './robots.js?v=47';
 
 const MONEDAS = { ARS: 'Pesos', USD: 'Dólares', EUR: 'Euros' };
+// Qué precio de su lista viene en la factura (docs/gestion-v20.sql): lo usa Recepción → Cargar a mano
+const PRECIO_FACTURA = { neto: 'Neto (con mi descuento)', lista: 'Lista' };
 const cotizacionDe = m => Number(estado.config[m === 'USD' ? 'cotizacion_usd' : 'cotizacion_eur']) || 0;
 
 async function cargar() {
@@ -55,6 +57,8 @@ function editarProveedor(p) {
   const dias = DIAS.map((d, i) => h('input', { type: 'checkbox', checked: p.dias_visita?.includes(i), 'aria-label': d }));
   const web = h('input', { class: 'input', type: 'url', value: p.web || '', placeholder: 'https://… (donde entrás a ver precios)' });
   const moneda = h('select', { class: 'select' }, ...Object.entries(MONEDAS).map(([k, t]) => h('option', { value: k, selected: (p.moneda || 'ARS') === k ? true : null }, t)));
+  const facturaPrecio = h('select', { class: 'select', 'aria-label': 'Precio que figura en la factura' },
+    ...Object.entries(PRECIO_FACTURA).map(([k, t]) => h('option', { value: k, selected: (p.factura_precio || 'neto') === k ? true : null }, t)));
   const guardar = async () => {
     const datos = {
       nombre: nombre.value.trim() || p.nombre, whatsapp: whatsapp.value.trim() || null,
@@ -72,6 +76,7 @@ function editarProveedor(p) {
         `Los precios de ${p.nombre} que ya están cargados se van a leer en ${MONEDAS[moneda.value].toLowerCase()}. Lo correcto es volver a cargar su lista después (botón Lista). ¿Cambiar igual?`, { ok: 'Sí, cambiar' }))) return;
       datos.moneda = moneda.value;
     }
+    if ('factura_precio' in p) datos.factura_precio = facturaPrecio.value;   // llega con docs/gestion-v20.sql
     const { error } = await db.from('proveedores').update(datos).eq('slug', p.slug);
     if (error) { toast(error.message, 'error'); return; }
     closeModal(); toast('Proveedor guardado', 'success'); cargar();
@@ -87,6 +92,8 @@ function editarProveedor(p) {
         h('div', { class: 'field' }, h('label', { class: 'label' }, 'Pedido mínimo ($)'), minimo)),
       'web' in p ? h('div', { class: 'field' }, h('label', { class: 'label' }, 'Página web (para buscar desde Buscar y vender)'), web) : null,
       'moneda' in p ? h('div', { class: 'field' }, h('label', { class: 'label' }, 'Su lista de precios está en'), moneda) : null,
+      'factura_precio' in p ? h('div', { class: 'field' }, h('label', { class: 'label' }, 'Precio que figura en la factura'), facturaPrecio,
+        h('p', { class: 'hint', style: 'margin:4px 0 0' }, 'Es el costo que se pone solo al cargar una compra a mano con el código.')) : null,
       h('div', { class: 'field' }, h('label', { class: 'label' }, 'Notas (condiciones, horarios, vendedor)'), notas),
       h('label', { class: 'check' }, activo, 'Activo')),
     foot: [h('button', { class: 'btn', onclick: closeModal }, 'Cancelar'), h('button', { class: 'btn btn-primary', onclick: guardar }, icon('save'), 'Guardar')],

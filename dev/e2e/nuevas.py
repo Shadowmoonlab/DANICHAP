@@ -2,6 +2,7 @@
 Contra el ambiente local (npm run dev). Usa las listas reales que mandó Daniel (carpeta Descargas).
 Uso: python dev/e2e/nuevas.py
 """
+import json
 import re
 import time
 import sys
@@ -681,8 +682,9 @@ def recepcion_contado(page):
         .eq('recepcion_id', id)).data""", rec["id"])
     saldo = float(cc_saldo(page)["saldo"])
     try:
-        assert float(rec["total"]) == 30000 and pend == 0, f"compra {rec} · falta pagar {pend}"
-        assert len(pago) == 1 and float(pago[0]["monto"]) == 30000 and pago[0]["pago"]["medio"] == "efectivo", f"pago: {pago}"
+        # a mano suma IVA 21% por defecto: 30.000 + 6.300 (lo pagado al contado es el total de la factura)
+        assert float(rec["total"]) == 36300 and pend == 0, f"compra {rec} · falta pagar {pend}"
+        assert len(pago) == 1 and float(pago[0]["monto"]) == 36300 and pago[0]["pago"]["medio"] == "efectivo", f"pago: {pago}"
         assert saldo == base, f"el saldo del proveedor cambió: {base} → {saldo}"
         # al corregir esa carga no se ofrece "Pagado al contado" (el pago ya está hecho)
         page.locator("#recepcion-body tr", has_text=nro).locator("button:has-text('Corregir')").click()
@@ -693,7 +695,7 @@ def recepcion_contado(page):
         if pago:
             page.evaluate("async id => _supabase.rpc('anular_pago_proveedor', { p_id: id })", pago[0]["pago"]["id"])
         page.evaluate("async id => _supabase.rpc('anular_recepcion', { p_id: id })", rec["id"])
-    return f"compra Nº {rec['id']} de $ 30.000 pagada en efectivo; saldo del proveedor sin cambios"
+    return f"compra Nº {rec['id']} de $ 30.000 + IVA = $ 36.300 pagada en efectivo; saldo del proveedor sin cambios"
 
 
 @paso("Recepción a mano: código + Enter, cantidad + Enter, y 3 × '1,10' pagado al contado se confirma y queda saldado")
@@ -718,6 +720,7 @@ def recepcion_enter_contado(page):
     page.keyboard.type("1,10")                         # 3 × 1,10 en JavaScript = 3,3000000000000003
     page.keyboard.press("Tab")
     page.wait_for_timeout(300)
+    page.locator("#recepcion-trabajo input[aria-label='Suma IVA 21%']").uncheck()   # remito sin IVA: el total es la suma
     page.locator("#recepcion-trabajo input[aria-label='Pagado al contado']").check()
     # El renglón vacío del final (el que deja el Enter) no traba la carga
     expect(page.locator("button:has-text('Confirmar y cargar')")).to_be_enabled(timeout=3000)
@@ -737,6 +740,147 @@ def recepcion_enter_contado(page):
                 for (const x of a) await _supabase.rpc('anular_pago_proveedor', { p_id: x.pago_id });
                 await _supabase.rpc('anular_recepcion', { p_id: id }); }""", rec["id"])
     return f"compra de $ 3,30 con 1 renglón, pagada al contado y saldada"
+
+
+def limpiar_avisos(page):
+    page.evaluate("document.querySelectorAll('#toast-container > *').forEach(t => t.remove())")
+
+
+def manual_con_proveedor(page, prov, nro=None):
+    vista(page, "recepcion")
+    page.click("button:has-text('Cargar a mano')")
+    page.select_option("#recepcion-trabajo select[aria-label='Proveedor']", prov)
+    expect(page.locator("#recepcion-trabajo input[aria-label='Pagado al contado']")).to_be_visible(timeout=5000)
+    if nro:
+        page.fill("#recepcion-trabajo input[placeholder='0001-00012345']", nro)
+        page.locator("#recepcion-trabajo input[placeholder='0001-00012345']").dispatch_event("change")
+
+
+@paso("Proveedores → Editar 'Precio que figura en la factura': DM en Lista precarga el precio de lista; en Neto, el neto")
+def recepcion_dm_lista(page):
+    # Un artículo de DM de la base local (datos de prueba: el seed o la lista del robot simulado) con lista ≠ neto
+    art = page.evaluate("""async () => (await _supabase.from('precios_distribuidor').select('codigo, precio_lista, precio_neto')
+        .eq('distribuidor', 'dm').eq('activo', true).not('precio_lista', 'is', null).not('precio_neto', 'is', null).order('id').limit(20)).data
+        .find(a => Number(a.precio_lista) !== Number(a.precio_neto))""")
+    assert art, "no hay artículos de DM con precio de lista y neto en la base local"
+
+    def costo_con(precio):
+        limpiar_avisos(page)
+        vista(page, "proveedores")
+        tarjeta = page.locator(".prov-card", has=page.locator("h3", has_text=re.compile(r"^DM$", re.I)))
+        tarjeta.locator("button", has_text="Editar").click()
+        sel = page.locator("#modal-body select[aria-label='Precio que figura en la factura']")
+        expect(sel).to_be_visible(timeout=5000)
+        expect(page.locator("#modal-body")).to_contain_text("Neto (con mi descuento)")
+        sel.select_option(precio)
+        page.click("#modal-foot button:has-text('Guardar')")
+        expect(page.locator("#toast-container *").filter(has_text="Proveedor guardado").first).to_be_visible(timeout=5000)
+        manual_con_proveedor(page, "dm")
+        page.locator(".tbl-recep input[aria-label='Código']").first.click()
+        page.keyboard.type(art["codigo"])
+        page.keyboard.press("Enter")
+        costo = page.locator(".tbl-recep input[aria-label='Costo unitario']").first
+        expect(costo).not_to_have_value("", timeout=5000)
+        valor = costo.input_value()
+        page.click("#recepcion-trabajo button:has-text('Cancelar')")
+        return valor
+    neto = costo_con("neto")
+    lista = costo_con("lista")   # queda como la deja docs/gestion-v20.sql
+    guardado = page.evaluate("async () => (await _supabase.from('proveedores').select('factura_precio').eq('slug', 'dm')).data[0].factura_precio")
+    assert float(neto) == float(art["precio_neto"]), f"con Neto precargó {neto} (esperado {art['precio_neto']})"
+    assert float(lista) == float(art["precio_lista"]), f"con Lista precargó {lista} (esperado {art['precio_lista']})"
+    assert guardado == "lista", f"quedó guardado {guardado}"
+    return f"{art['codigo']}: Neto → {neto} · Lista → {lista}"
+
+
+@paso("Recepción a mano: Total de la factura = subtotal + IVA 21% + percepciones; se guarda así y al corregir sigue con IVA")
+def recepcion_iva(page):
+    nro = f"IVA-{int(time.time())}"
+    limpiar_avisos(page)
+    manual_con_proveedor(page, "dm", nro)
+    page.fill(".tbl-recep input[aria-label='Descripción']", "Artículo de prueba IVA")
+    page.locator(".tbl-recep input[aria-label='Cantidad']").first.click()
+    page.keyboard.press("Control+a")
+    page.keyboard.type("3")
+    page.locator(".tbl-recep input[aria-label='Costo unitario']").first.click()
+    page.keyboard.type("14.979")                         # precio inventado
+    page.keyboard.press("Tab")
+    page.wait_for_timeout(300)
+    iva = page.locator("#recepcion-trabajo input[aria-label='Suma IVA 21%']")
+    perc = page.locator("#recepcion-trabajo input[aria-label='Percepciones / otros impuestos']")
+    bloque = page.locator(".recep-factura")
+    expect(iva).to_be_checked()                          # a mano, marcada por defecto
+    expect(bloque).to_contain_text("44.937,00")          # 3 × 14.979
+    expect(bloque).to_contain_text("9.436,77")           # IVA 21%
+    expect(bloque).to_contain_text("54.373,77")          # 44.937 × 1,21
+    perc.click()
+    page.keyboard.type("500,50")
+    expect(bloque).to_contain_text("54.874,27")          # se actualiza mientras escribe
+    page.keyboard.press("Tab")
+    page.wait_for_timeout(300)
+    bloque.screenshot(path=str(CAPTURAS / "recepcion_total_factura.png"))
+    page.click("button:has-text('Confirmar y cargar')")
+    expect(page.locator("#modal-body")).to_contain_text("54.874,27")
+    page.click("#modal-foot button:has-text('Sí, cargar')")
+    expect(page.locator("#toast-container *").filter(has_text="cargada").first).to_be_visible(timeout=8000)
+    rec = page.evaluate("async nro => (await _supabase.from('recepciones').select('id, total').eq('nro_comprobante', nro)).data[0]", nro)
+    try:
+        assert rec and float(rec["total"]) == 54874.27, f"total guardado: {rec}"
+        # Corregir: se reabre con el IVA marcado y las percepciones; cambiar la cantidad recalcula el total
+        limpiar_avisos(page)
+        page.locator("#recepcion-body tr", has_text=nro).locator("button:has-text('Corregir')").click()
+        expect(page.locator("text=Corrigiendo la carga")).to_be_visible(timeout=8000)
+        expect(iva).to_be_checked()
+        expect(perc).to_have_value("500,5")
+        expect(bloque).to_contain_text("54.874,27")
+        cant = page.locator(".tbl-recep input[aria-label='Cantidad']").first
+        cant.click()
+        page.keyboard.press("Control+a")
+        page.keyboard.type("2")
+        page.keyboard.press("Tab")
+        page.wait_for_timeout(300)
+        expect(bloque).to_contain_text("36.749,68")      # 29.958 + 6.291,18 + 500,50
+        page.click("button:has-text('Guardar corrección')")
+        page.click("#modal-foot button:has-text('Sí, cargar')")
+        expect(page.locator("#toast-container *").filter(has_text="Carga corregida").first).to_be_visible(timeout=8000)
+        nuevo = page.evaluate("async nro => (await _supabase.from('recepciones').select('id, total').eq('nro_comprobante', nro).order('id', { ascending: false })).data[0]", nro)
+        assert float(nuevo["total"]) == 36749.68, f"total después de corregir: {nuevo}"
+    finally:
+        page.evaluate("""async nro => { const r = (await _supabase.from('recepciones').select('id').eq('nro_comprobante', nro)).data || [];
+            for (const x of r) await _supabase.rpc('anular_recepcion', { p_id: x.id }); }""", nro)
+    return "3 × 14.979 = 44.937 + IVA 9.436,77 + percepciones 500,50 = 54.874,27; corregida a 2 u. = 36.749,68"
+
+
+@paso("Recepción por foto: sin IVA en los precios marca 'Suma IVA 21%' y avisa si el total leído no coincide")
+def recepcion_ia_total(page):
+    # La lectura con IA se simula (no gasta): factura de prueba 2 × 1.000 sin IVA, con total impreso 2.500
+    datos = {"datos": {"tipo_documento": "factura", "numero": f"IA-{int(time.time())}", "fecha": None, "subtotal": 2000, "iva": 420,
+                       "total": 2500, "precios_con_iva": False, "advertencias": [],
+                       "renglones": [{"codigo": "", "descripcion": "Artículo de prueba", "cantidad": 2, "precio_unitario": 1000, "legible": True, "nota": None}]},
+             "uso": None}
+    responder = lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(datos))
+    page.route("**/functions/v1/leer-factura", responder)
+    pdf = CAPTURAS / "factura_prueba.pdf"
+    pdf.write_bytes(b"%PDF-1.4 prueba")
+    try:
+        limpiar_avisos(page)
+        vista(page, "recepcion")
+        page.click("button:has-text('Cargar factura o remito')")
+        page.locator("#recepcion-trabajo input[type=file]").set_input_files(str(pdf))
+        page.click("button:has-text('Leer la factura')")
+        expect(page.locator("text=Revisá lo que llegó")).to_be_visible(timeout=8000)
+        expect(page.locator("#recepcion-trabajo input[aria-label='Suma IVA 21%']")).to_be_checked()
+        aviso = page.locator(".recep-factura .aviso")
+        expect(aviso).to_contain_text("2.500,00")
+        expect(aviso).to_contain_text("2.420,00")
+        page.locator("#recepcion-trabajo input[aria-label='Percepciones / otros impuestos']").fill("80")
+        page.keyboard.press("Tab")
+        expect(aviso).to_have_count(0, timeout=3000)     # 2.000 + 420 + 80 = lo que dice la factura
+        expect(page.locator(".recep-factura")).to_contain_text("2.500,00")
+        page.click("#recepcion-trabajo button:has-text('Cancelar')")
+    finally:
+        page.unroute("**/functions/v1/leer-factura", responder)
+    return "IVA marcado; aviso 'La factura dice $ 2.500 y acá da $ 2.420'; con percepciones 80 coincide y el aviso se va"
 
 
 @paso("Cuentas corrientes: el detalle no muestra textos sueltos ('null')")
@@ -808,7 +952,8 @@ def main():
         page.on("console", lambda m: m.type == "error" and not any(x in m.text for x in ("frame-ancestors", "X-Frame")) and errores.append(f"consola: {m.text[:200]}"))
         for f in (entrar, francar, gomez, liqui, reposiciones, mello, joel_dolares, cotizacion, busqueda, filtros, ganancia, a_mano, tipeo, resaltado,
                   gasto_miles, caja_miles, corregir_carga, ventas_mil, comparar_barato, cobrar_lento, admin_xss,
-                  cc_compra, cc_pago, cc_nota, cc_libro, cc_anular, cc_vencido, caja_corte, caja_cierre_proveedor, recepcion_contado, recepcion_enter_contado, cc_sin_null, cc_celular, celular):
+                  cc_compra, cc_pago, cc_nota, cc_libro, cc_anular, cc_vencido, caja_corte, caja_cierre_proveedor, recepcion_contado, recepcion_enter_contado,
+                  recepcion_dm_lista, recepcion_iva, recepcion_ia_total, cc_sin_null, cc_celular, celular):
             f(page)
         b.close()
     ok = sum(1 for _, bien, _ in resultados if bien)

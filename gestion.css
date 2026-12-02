@@ -256,6 +256,12 @@ table.tbl { width: 100%; border-collapse: collapse; }
 .recep-total { font: 900 28px 'Space Grotesk', sans-serif; color: var(--navy); }
 .recep-contado { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 14px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: #fff; font-size: 15px; }
 .recep-contado .check { margin: 0; font-size: 16px; }
+/* Recepción: Total de la factura (subtotal sin IVA + IVA 21% + percepciones) */
+.recep-factura { max-width: 460px; margin: 14px 0 0 auto; padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px; background: #fff; font-size: 15px; }
+.recep-factura h4 { margin: 0 0 6px; font: 800 16px 'Space Grotesk', sans-serif; color: var(--navy); }
+.recep-factura-fila { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 40px; }
+.recep-factura-fila .check { margin: 0; }
+.recep-factura-total { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 6px; font: 900 22px 'Space Grotesk', sans-serif; color: var(--navy); }
 
 /* Ventas: caja */
 .caja { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }

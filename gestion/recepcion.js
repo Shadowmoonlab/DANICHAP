@@ -3,9 +3,10 @@
 // comprobante, cruzar con lo pedido (precio y cantidad) y no tocar nada sin una confirmación explícita.
 import {
   $, h, icon, vacio, db, toast, money, fechaCorta, estado, nombreProveedor, precioVenta, debounce,
-  buscarStock, confirmar, registrarVista, actualizarBadgeRepo, hoyISO, unaVez, aPesos,
-} from './core.js?v=46';
-import { normalizar, numeroAR } from './texto.js?v=46';
+  buscarStock, confirmar, registrarVista, actualizarBadgeRepo, hoyISO, unaVez, aPesos, proveedor,
+} from './core.js?v=47';
+import { normalizar, numeroAR } from './texto.js?v=47';
+import { precioDeFactura, totalFactura, estadoDelTotal, difiereDelLeido } from './recepcion-calc.js?v=47';
 
 const CATEGORIAS = [
   ['mecanica', 'Mecánica'], ['iluminacion', 'Iluminación'], ['faros', 'Faros'], ['opticas', 'Ópticas'],
@@ -16,7 +17,13 @@ const MAX_LADO = 2000; // px: suficiente para leer una factura, liviano para sub
 // Pagado al contado (Cuentas corrientes, docs/gestion-v18.sql): mismos medios que un pago a proveedor
 const MEDIOS_CONTADO = { efectivo: 'Efectivo', transferencia: 'Transferencia', cheque: 'Cheque', echeq: 'Echeq' };
 
-let borrador = null;   // { proveedor, nro, fecha, total, origen, advertencias, filas: [...] }
+let borrador = null;   // { proveedor, nro, fecha, totalLeido, sumaIva, percepciones, totalFijo, origen, advertencias, filas: [...] }
+
+// Con centavos, para que se pueda comparar con el total impreso en la factura
+const fmtCentavos = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const plata = n => fmtCentavos.format(Number(n) || 0);
+// Total de la compra (lo que se le debe al proveedor): el guardado que se respeta al corregir, o subtotal + IVA + percepciones
+const totalDe = (b, suma) => b.totalFijo ?? totalFactura({ subtotal: suma, sumaIva: b.sumaIva, percepciones: b.percepciones }).total;
 
 /* ── Archivo → base64 (las fotos se achican antes de subir) ──────────── */
 function leerComoBase64(file) {
@@ -82,7 +89,7 @@ function pasoArchivo() {
       toast(`Leí ${d.renglones.length} renglones. Revisalos antes de guardar.` +
         (data.limite_diario ? ` (hoy: ${data.lecturas_hoy} de ${data.limite_diario})` : ''), 'success');
       abrirEditor({
-        proveedor: prov.value, nro: d.numero || '', fecha: d.fecha || hoyISO(), total: d.total, origen: 'ia',
+        proveedor: prov.value, nro: d.numero || '', fecha: d.fecha || hoyISO(), totalLeido: d.total, origen: 'ia',
         advertencias: d.advertencias, preciosConIva: d.precios_con_iva, iaUso: data.uso ? { modelo: data.modelo, input_tokens: data.uso.input_tokens, output_tokens: data.uso.output_tokens } : null,
         filas: d.renglones.map(r => ({ ...filaVacia(), codigo: r.codigo || '', descripcion: r.descripcion,
           cantidad: r.cantidad, costo: r.precio_unitario, legible: r.legible && r.cantidad != null, nota: r.nota })),
@@ -150,7 +157,9 @@ const filaVacia = () => ({ incluir: true, codigo: '', descripcion: '', cantidad:
 
 /* ── Paso 2: revisión ────────────────────────────────────────────────── */
 async function abrirEditor(datos) {
-  borrador = { nro: '', fecha: hoyISO(), total: null, advertencias: [], ...datos };
+  // IVA 21%: a mano siempre se suma (los costos de la lista van sin IVA); leída con IA, si la factura vino sin IVA en los precios
+  borrador = { nro: '', fecha: hoyISO(), totalLeido: null, percepciones: null, totalFijo: null, advertencias: [],
+    sumaIva: datos.origen === 'manual' || datos.preciosConIva === false, ...datos };
   await cruzarConPedidos();
   renderEditor();
 }
@@ -297,6 +306,34 @@ function renderEditor() {
     subiendo: activas.some(f => f.subiendoFoto),
   };
 
+  // ── Total de la factura: subtotal (sin IVA) + IVA 21% + percepciones = lo que queda debiendo al proveedor ──
+  const tf = totalFactura({ subtotal: suma, sumaIva: b.sumaIva, percepciones: b.percepciones });
+  const total = totalDe(b, suma);
+  const totalTextos = [h('span', { class: 'num' }, plata(total)), h('span', { class: 'num' }, plata(total)), h('span', { class: 'num' }, plata(total))];
+  const percepciones = h('input', { class: 'input input-sm num', inputmode: 'decimal', style: 'width:130px', placeholder: '0',
+    'aria-label': 'Percepciones / otros impuestos', value: b.percepciones == null ? '' : String(b.percepciones).replace('.', ','),   // "500,5", como lo escribe
+    // Mientras escribe, solo se actualiza el total (sin redibujar: no se pierde lo tipeado)
+    oninput: e => { b.percepciones = numeroAR(e.target.value) || null; b.totalFijo = null;
+      totalTextos.forEach(t => { t.textContent = plata(totalDe(b, suma)); }); },
+    onchange: () => setTimeout(() => { if (borrador === b) renderEditor(); }, 0) });
+  const avisoLeido = b.origen === 'ia' && difiereDelLeido(b.totalLeido, total)
+    ? h('div', { class: 'aviso', role: 'alert' }, h('b', {}, '⚠ El total no coincide. '),
+        `La factura dice ${plata(Number(b.totalLeido))} y acá da ${plata(total)}. Revisá los renglones, el IVA o las percepciones.`)
+    : null;
+  const bloqueTotal = h('div', { class: 'recep-factura', role: 'group', 'aria-label': 'Total de la factura' },
+    h('h4', {}, 'Total de la factura'),
+    h('div', { class: 'recep-factura-fila' }, h('span', {}, 'Subtotal (sin IVA)'), h('span', { class: 'num' }, plata(tf.subtotal))),
+    h('div', { class: 'recep-factura-fila' },
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: b.sumaIva, 'aria-label': 'Suma IVA 21%',
+        onchange: e => { b.sumaIva = e.target.checked; b.totalFijo = null; renderEditor(); } }), 'Suma IVA 21%'),
+      h('span', { class: 'num' + (b.sumaIva ? '' : ' muted') }, b.sumaIva ? plata(tf.iva) : '—')),
+    h('div', { class: 'recep-factura-fila' }, h('span', {}, 'Percepciones / otros impuestos ($)'), percepciones),
+    h('div', { class: 'recep-factura-fila recep-factura-total' }, h('span', {}, 'Total'), totalTextos[0]),
+    b.totalFijo != null ? h('p', { class: 'hint', style: 'margin:6px 0 0' },
+      'Es el total que se había guardado de la factura y se respeta. Si marcás o desmarcás el IVA, o cambiás las percepciones, se vuelve a calcular.') : null,
+    h('p', { class: 'hint', style: 'margin:6px 0 0' }, 'Los costos de cada renglón van sin IVA (es lo que te cuesta el artículo). El total, con IVA, es lo que le quedás debiendo al proveedor.'),
+    avisoLeido);
+
   $('recepcion-trabajo').replaceChildren(h('div', { class: 'card card-pad' },
     b.corrigiendo ? h('div', { class: 'aviso' }, icon('edit'), h('b', {}, ` Corrigiendo la carga Nº ${b.corrigiendo}. `),
       'Cambiá lo que esté mal y tocá Guardar corrección: el stock y el Libro diario se ajustan solos.') : null,
@@ -306,7 +343,7 @@ function renderEditor() {
       h('div', { class: 'field' }, h('label', { class: 'label' }, 'Nº de comprobante'), nro),
       h('div', { class: 'field' }, h('label', { class: 'label' }, 'Fecha'), fechaIn),
       h('div', { class: 'field' }, h('label', { class: 'label' }, 'Total del comprobante'),
-        h('div', { class: 'total-recep num' }, b.total != null ? money(b.total) : '—', b.preciosConIva === false ? h('span', { class: 'muted' }, ' (+IVA)') : null))),
+        h('div', { class: 'total-recep num' }, totalTextos[1]))),
     avisoDup,
     b.origen === 'manual' ? h('p', { class: 'hint', style: 'margin:8px 0 0' }, b.proveedor
       ? h('span', {}, 'Escribí el ', h('b', {}, 'código'), ' y tocá Enter: la descripción y el costo salen solos de la lista del proveedor. Poné la ', h('b', {}, 'cantidad'), ' y Enter para el siguiente.')
@@ -316,6 +353,7 @@ function renderEditor() {
       h('thead', {}, h('tr', {}, h('th', {}), h('th', {}, 'Código'), h('th', {}, 'Descripción'), h('th', {}, 'Cant.'), h('th', {}, 'Costo unit.'), h('th', { class: 'right' }, 'Subtotal'), h('th', {}, 'Qué hago'), h('th', {}))),
       h('tbody', {}, ...filas))),
     h('button', { class: 'btn btn-sm', style: 'margin-top:10px', onclick: () => { b.filas.push(filaVacia()); renderEditor(); } }, icon('add'), 'Agregar renglón'),
+    bloqueTotal,
     // Con proveedor: la compra queda "a pagar" en su cuenta corriente, salvo que se haya pagado en el momento
     b.proveedor && !b.corrigiendo ? h('div', { class: 'recep-contado' },
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: b.alContado, 'aria-label': 'Pagado al contado',
@@ -326,8 +364,8 @@ function renderEditor() {
       h('span', { class: 'muted' }, b.alContado ? 'Se anota el pago y la compra queda saldada.' : 'Si no, queda en su cuenta corriente como "a pagar".')) : null,
     h('div', { class: 'recep-resumen' },
       h('div', {},
-        h('div', { class: 'recep-total num' }, money(suma)),
-        h('div', { class: 'muted' }, `${activas.length} renglones · ${resumen.stock} suman stock · ${resumen.nuevos} productos nuevos · ${resumen.pedidos} coinciden con pedidos`),
+        h('div', { class: 'recep-total num' }, totalTextos[2]),
+        h('div', { class: 'muted' }, `Total de la factura · ${activas.length} renglones · ${resumen.stock} suman stock · ${resumen.nuevos} productos nuevos · ${resumen.pedidos} coinciden con pedidos`),
         resumen.revisar ? h('div', { class: 'falta' }, `⚠ ${resumen.revisar} renglón(es) incompletos: completá cantidad, costo o el producto antes de confirmar.`) : null,
         resumen.subiendo ? h('div', { class: 'falta' }, 'Esperá a que termine de subir la foto.') : null),
       h('div', { class: 'acciones' },
@@ -359,7 +397,8 @@ async function completarPorCodigo(f, b) {
   if (p) {
     f.deLista = true;
     if (!f.descripcion.trim() || f.descripcionAuto) { f.descripcion = p.descripcion; f.descripcionAuto = true; }
-    if (f.costo == null || f.costoAuto) { f.costo = aPesos(p.precio_neto ?? p.precio_lista, b.proveedor); f.costoAuto = true; }
+    // El precio que figura en SU factura: lista (DM) o neto (docs/gestion-v20.sql; sin la columna, neto como antes)
+    if (f.costo == null || f.costoAuto) { f.costo = aPesos(precioDeFactura(p, proveedor(b.proveedor)?.factura_precio), b.proveedor); f.costoAuto = true; }
   }
   if (propio) {
     f.accion = 'stock'; f.producto_id = propio.producto_id; f.producto_nombre = propio.producto?.nombre || '';
@@ -378,9 +417,10 @@ const confirmarRecepcion = unaVez(async (btn, suma, resumen) => {
   const activas = b.filas.filter(f => f.incluir && !enBlanco(f));
   const alContado = Boolean(b.proveedor && b.alContado && !b.corrigiendo);
   const medio = b.medioContado || 'efectivo';
+  const total = totalDe(b, suma);   // con IVA y percepciones: lo que suma la cuenta corriente y el Libro diario
   const ok = await confirmar(b.corrigiendo ? 'Guardar corrección' : 'Confirmar recepción',
     (b.corrigiendo ? `Se reemplaza la carga Nº ${b.corrigiendo}: se descuenta lo que había sumado y se carga así. ` : '') +
-    `Se registra el comprobante${b.nro ? ' ' + b.nro : ''} de ${nombreProveedor(b.proveedor) || 'proveedor sin nombre'} por ${money(suma)}: ` +
+    `Se registra el comprobante${b.nro ? ' ' + b.nro : ''} de ${nombreProveedor(b.proveedor) || 'proveedor sin nombre'} por ${plata(total)}: ` +
     `${resumen.stock} artículos suman stock, se crean ${resumen.nuevos} productos nuevos` +
     `${resumen.pedidos ? ` y ${resumen.pedidos} pedidos quedan como recibidos` : ''}.` +
     `${alContado ? ` Queda pagada al contado (${MEDIOS_CONTADO[medio].toLowerCase()}).` : ''} ¿Confirmás?`, { ok: 'Sí, cargar' });
@@ -388,7 +428,7 @@ const confirmarRecepcion = unaVez(async (btn, suma, resumen) => {
   btn.disabled = true;
   const datosRecepcion = {
     // Sin fecha la compra no aparecía en el Libro diario (se borra fácil en el celular): queda la de hoy
-    proveedor: b.proveedor || null, nro_comprobante: b.nro || null, fecha: b.fecha || hoyISO(), total: b.total ?? suma, origen: b.origen, ia_uso: b.iaUso ?? null,
+    proveedor: b.proveedor || null, nro_comprobante: b.nro || null, fecha: b.fecha || hoyISO(), total, origen: b.origen, ia_uso: b.iaUso ?? null,
     items: activas.map(f => ({
       codigo: f.codigo || null, descripcion: f.descripcion.trim(), cantidad: f.cantidad, costo_unit: f.costo,
       accion: f.accion, producto_id: f.accion === 'stock' ? f.producto_id : null, categoria: f.categoria,
@@ -466,12 +506,13 @@ async function corregirRecepcion(r) {
     .select('codigo, descripcion, cantidad, costo_unit, accion, producto_id, reposicion_item_id, producto:productos(nombre)')
     .eq('recepcion_id', r.id).order('id');
   if (error) { toast(error.message, 'error'); return; }
-  // Si el total era la suma de los renglones (carga a mano), al corregir se recalcula: si no, el Libro diario
-  // seguía con la compra vieja. Si era el total leído de la factura (con IVA, por ej.), se respeta.
+  // El total se reabre como se cargó: igual a la suma → sin IVA; suma + IVA (+ percepciones) → con IVA, y al editar se
+  // recalcula (si no, el Libro diario seguía con la compra vieja). Si no encaja (total leído de la factura), se respeta.
   const sumaVieja = (items || []).reduce((s, it) => s + Number(it.cantidad) * Number(it.costo_unit ?? 0), 0);
-  const total = r.total != null && Math.abs(Number(r.total) - sumaVieja) >= 1 ? r.total : null;
+  const { sumaIva = false, percepciones = null, totalFijo = null } = estadoDelTotal(r.total == null ? null : Number(r.total), sumaVieja);
   await abrirEditor({
-    corrigiendo: r.id, proveedor: r.proveedor || '', nro: r.nro_comprobante || '', fecha: r.fecha || hoyISO(), total, origen: r.origen,
+    corrigiendo: r.id, proveedor: r.proveedor || '', nro: r.nro_comprobante || '', fecha: r.fecha || hoyISO(), origen: r.origen,
+    sumaIva, percepciones, totalFijo,
     // Lo que creó un producto nuevo ahora ya existe: al corregir se suma a ese mismo producto
     filas: (items || []).map(it => ({ ...filaVacia(), codigo: it.codigo || '', descripcion: it.descripcion, cantidad: it.cantidad, costo: it.costo_unit,
       accion: it.producto_id ? 'stock' : 'solo', producto_id: it.producto_id, producto_nombre: it.producto?.nombre || '',

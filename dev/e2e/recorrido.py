@@ -228,10 +228,12 @@ def recepcion(page):
     page.keyboard.type("2")
     page.keyboard.press("Tab")
     page.wait_for_timeout(300)
+    bloque = page.locator(".recep-factura").inner_text()
+    assert "25.000,00" in bloque, f"subtotal: 12.500 × 2 debería dar $25.000 y el bloque dice {bloque}"
     total = page.locator(".recep-total").inner_text()
-    assert "25.000" in total, f"12.500 × 2 debería dar $25.000 y dio {total}"
+    assert "30.250,00" in total, f"a mano suma IVA 21%: debería dar $30.250 y dio {total}"
     page.click("button:has-text('Cancelar')")
-    return "editor manual OK, 12.500 × 2 = " + total
+    return "editor manual OK, 12.500 × 2 = $25.000 + IVA = " + total
 
 
 @paso("8. Reposición")
