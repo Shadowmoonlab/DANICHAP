@@ -1,12 +1,15 @@
 // explorar.mjs — Robot explorador (se corre UNA vez por sitio, a mano, desde GitHub Actions)
-// Entra con las credenciales de los secrets, recorre las páginas internas y guarda
-// el HTML + todas las respuestas JSON que carga el sitio en exploracion/<sitio>/.
-// Ese material sirve para escribir el scraper definitivo de cada distribuidor.
+// Entra con las credenciales de los secrets, recorre las páginas internas y guarda en exploracion/<sitio>/
+// lo que carga el sitio. Ese material sirve para escribir el scraper definitivo de cada distribuidor.
+// Por defecto guarda SOLO la estructura (URLs, métodos, status, títulos y nombres de las claves de los JSON): el
+// artifact y los logs de un repo público los puede bajar cualquiera. Con EXPLORAR_COMPLETO=1 guarda además el HTML,
+// las capturas y las respuestas enteras (datos de la cuenta de Daniel): usarlo solo en la PC o sabiendo que se publica.
 //
 // Uso: node scrapers/explorar.mjs <sitio>      (sitios: ver SITIOS)
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import puppeteer from 'puppeteer';
+import { clavesJson } from './lib/estructura.mjs';
 
 const SITIOS = {
   delviso: {
@@ -67,6 +70,7 @@ const SITIOS = {
 };
 
 const MAX_PAGINAS = 25;
+const COMPLETO = process.env.EXPLORAR_COMPLETO === '1';
 const sitio = process.argv[2];
 const cfg = SITIOS[sitio];
 if (!cfg) { console.error(`Sitio desconocido. Opciones: ${Object.keys(SITIOS).join(', ')}`); process.exit(1); }
@@ -87,6 +91,12 @@ const CAMPOS_SECRETOS = /("[\w-]*(?:clave|pass|token|secret)[\w-]*"\s*:\s*)"[^"]
 const JWT = /eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}/g;   // tokens de sesión sueltos (en URLs, HTML o JSON)
 const tapar = txt => secretos.reduce((t, v) => t.split(v).join('[OCULTO]'), txt).replace(CAMPOS_SECRETOS, '$1"[OCULTO]"').replace(JWT, '[TOKEN OCULTO]')
   .replace(/https?:\/\/(www\.)?dropbox\.com\/[^"'\s<>]+/gi, '[LINK DROPBOX OCULTO]');   // la lista de Fal da precios sin login
+// Solo estructura: de la URL quedan el camino y los NOMBRES de los parámetros (sin sus valores: nº de cliente, búsquedas)
+const ruta = u => {
+  if (COMPLETO) return tapar(u);
+  try { const x = new URL(u); return tapar(x.origin + x.pathname + (x.search ? `?${[...x.searchParams.keys()].join('&')}` : '')); }
+  catch { return '[URL]'; }
+};
 
 // Cromosol solo anda por http: el Chrome nuevo bloquea esas páginas (net::ERR_BLOCKED_BY_CLIENT) si no se apaga el "solo HTTPS"
 const browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox',
@@ -96,7 +106,7 @@ await page.setViewport({ width: 1366, height: 900 });
 
 let nJson = 0;
 const indice = [];
-const resumen = { sitio, inicio: cfg.inicio, login: 'no intentado', paginas: 0 };
+const resumen = { sitio, inicio: cfg.inicio, login: 'no intentado', paginas: 0, modo: COMPLETO ? 'completo' : 'solo estructura', vistas: [] };
 async function guardarRespuesta(res) {
   const tipo = res.headers()['content-type'] || '';
   const tipoReq = res.request().resourceType();
@@ -105,6 +115,11 @@ async function guardarRespuesta(res) {
   try {
     const cuerpo = await res.text();
     if (!cuerpo || cuerpo.length < 2) return;
+    if (!COMPLETO) {
+      indice.push({ metodo: res.request().method(), url: ruta(res.url()), status: res.status(), bytes: cuerpo.length,
+                    claves: clavesJson(cuerpo)?.map(tapar) ?? null });
+      return;
+    }
     const archivo = `json-${String(++nJson).padStart(3, '0')}.txt`;
     await fs.writeFile(path.join(salida, archivo), tapar(cuerpo.slice(0, 2_000_000)));
     indice.push({ archivo, metodo: res.request().method(), url: tapar(res.url()), status: res.status(),
@@ -114,6 +129,8 @@ async function guardarRespuesta(res) {
 page.on('response', guardarRespuesta);
 
 async function guardarPagina(nombre) {
+  resumen.vistas.push({ nombre, url: ruta(page.url()), titulo: tapar(await page.title().catch(() => '')) });
+  if (!COMPLETO) return;
   const html = await page.content();
   await fs.writeFile(path.join(salida, `${nombre}.html`), tapar(html));
   await page.screenshot({ path: path.join(salida, `${nombre}.png`), fullPage: false });
@@ -171,7 +188,7 @@ async function login() {
     }
   }
   resumen.login = (await passVisible()).asElement() ? 'probablemente falló (sigue el formulario)' : 'ok';
-  resumen.url_despues_login = tapar(page.url());
+  resumen.url_despues_login = ruta(page.url());
   await guardarPagina('01-despues-login');
 }
 
@@ -189,7 +206,7 @@ async function recorrer() {
       await guardarPagina(String(n++).padStart(2, '0') + '-' + new URL(url).pathname.replace(/[^a-z0-9]+/gi, '_').slice(0, 40));
       resumen.paginas++;
       for (const u of await enlaces(origen)) if (!vistos.has(u)) cola.push(u);
-    } catch (e) { console.log(`No pude abrir ${url}: ${e.message}`); }
+    } catch (e) { console.log(`No pude abrir ${ruta(url)}: ${e.message}`); }
   }
 }
 
@@ -227,7 +244,8 @@ async function visitarExtras() {
       const nueva = pestanas[pestanas.length - 1];
       if (nueva !== page) {
         await nueva.waitForNetworkIdle({ idleTime: 3000, timeout: 25_000 }).catch(() => {});
-        await fs.writeFile(path.join(salida, `C${n}-pestana.html`), tapar(await nueva.content()));
+        if (COMPLETO) await fs.writeFile(path.join(salida, `C${n}-pestana.html`), tapar(await nueva.content()));
+        else resumen.vistas.push({ nombre: `C${n}-pestana`, url: ruta(nueva.url()), titulo: tapar(await nueva.title().catch(() => '')) });
         resumen.paginas++;
       }
     } catch (e) { console.log(`No pude tocar ${selector}: ${e.message}`); }
@@ -248,5 +266,5 @@ try {
   await fs.writeFile(path.join(salida, 'indice.json'), JSON.stringify(indice, null, 2));
   await fs.writeFile(path.join(salida, 'resumen.json'), JSON.stringify({ ...resumen, respuestas_json: indice.length }, null, 2));
   await browser.close();
-  console.log(`Listo: ${indice.length} respuestas JSON guardadas en ${salida}`);
+  console.log(`Listo (${resumen.modo}): ${indice.length} respuestas JSON anotadas en ${salida}`);
 }

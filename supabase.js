@@ -111,12 +111,18 @@ const Perfiles = {
 /* ── Productos ────────────────────────────────────────────────────────────── */
 const Productos = {
   async list(filtros = {}) {
-    let q = _supabase.from('productos').select('*').eq('stock', true);
-    if (filtros.categoria)  q = q.eq('categoria', filtros.categoria);
-    if (filtros.destacado)  q = q.eq('destacado', true);
-    if (filtros.busqueda)   q = q.ilike('nombre', `%${filtros.busqueda}%`);
-    const { data, error } = await q.order('created_at', { ascending: false });
-    return { data: data || [], error };
+    // De a 1000 (lo máximo que devuelve la base por pedido): con más productos, los más viejos no aparecían
+    const data = [];
+    for (let desde = 0; ; desde += 1000) {
+      let q = _supabase.from('productos').select('*').eq('stock', true);
+      if (filtros.categoria)  q = q.eq('categoria', filtros.categoria);
+      if (filtros.destacado)  q = q.eq('destacado', true);
+      if (filtros.busqueda)   q = q.ilike('nombre', `%${filtros.busqueda}%`);
+      const r = await q.order('created_at', { ascending: false }).order('id').range(desde, desde + 999);
+      if (r.error) return { data: [], error: r.error };   // vacío: el catálogo usa su respaldo en vez de mostrar una parte
+      data.push(...r.data);
+      if (r.data.length < 1000) return { data, error: null };
+    }
   },
   // Admin-only: all products regardless of stock
   async listAll() {

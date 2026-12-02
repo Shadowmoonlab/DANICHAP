@@ -47,7 +47,10 @@ test('filtrosDelPanel: rubros y marcas del buscador (select + variable JS), sin 
     'MANGUERA  CRISTAL', 'PORTAEQUIPAJE TUBULAR']);
   assert.deepEqual(f.marcas, ['FIAT', 'FOTON', 'VOLKSWAGEN']);
   assert.equal(f.descuentoPct, 55);
-  assert.equal(filtrosDelPanel('<html></html>').descuentoPct, 0);
+  // Sin el descuento a la vista no se guardan costos sin descuento: corta con error legible
+  assert.throws(() => filtrosDelPanel('<html></html>'), /descuento del cliente/);
+  assert.throws(() => filtrosDelPanel('<script>var pDescuento= 100 ;</script>'), /descuento del cliente/);
+  assert.equal(filtrosDelPanel('<script>var pDescuento= 0 ;</script>').descuentoPct, 0);   // sin descuento de verdad
 });
 
 test('urlsDeFiltro: links del buscador; con Ñ se prueba en UTF-8 y en latin1', () => {

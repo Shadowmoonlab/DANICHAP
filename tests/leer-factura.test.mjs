@@ -65,6 +65,12 @@ test('normalizar: nunca deja números inventados ni negativos y avisa si la suma
   assert.match(d.advertencias.at(-1), /no coincide con el subtotal/);
 });
 
+test('normalizar: un costo $0 leído no se toma como bueno (queda vacío y a revisar)', () => {
+  const [r] = normalizarDatos({ ...DATOS, renglones: [{ codigo: 'A', descripcion: 'X', cantidad: 1, precio_unitario: 0, legible: true, nota: null }] }).renglones;
+  assert.equal(r.precio_unitario, null);
+  assert.equal(r.legible, false);
+});
+
 test('Haiku va sin fallback (no lo soporta) y un modelo desconocido cae en el de defecto', async () => {
   const c = clienteFalso(ok(DATOS));
   await leerFactura(c, { archivo: B64, media_type: 'image/png' }, { modelo: 'claude-haiku-5-5' });

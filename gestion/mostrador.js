@@ -3,11 +3,11 @@ import {
   $, h, icon, vacio, db, toast, money, fecha, PAGOS, debounce, estado, nombreProveedor, mesListaDe, precioVenta,
   buscarPrecios, buscarStock, openModal, closeModal, confirmar, copiar, linkWhatsApp, registrarVista,
   actualizarBadgeRepo, unaVez, hoyISO, gananciaDe, gananciaDePrecio, buscarParecidos, errorAmigable, buscarListado, listarStock,
-} from './core.js?v=49';
-import { numeroAR, palabras, normalizar } from './texto.js?v=49';
-import { presupuesto as textoPresupuesto } from './plantillas.js?v=49';
-import { imprimirComprobante } from './comprobante.js?v=49';
-import { editarCliente } from './clientes.js?v=49';
+} from './core.js?v=50';
+import { numeroAR, palabras, normalizar } from './texto.js?v=50';
+import { presupuesto as textoPresupuesto } from './plantillas.js?v=50';
+import { imprimirComprobante } from './comprobante.js?v=50';
+import { editarCliente } from './clientes.js?v=50';
 
 let resultados = [];
 let selIdx = -1;
@@ -490,7 +490,12 @@ const cobrar = unaVez(async () => {
     medio_pago: medio, impreso: imprimir, presupuesto_id: presupuestoId, items: itemsParaGuardar(),
   };
   const { data: ventaId, error } = await db.rpc('registrar_venta', { p_venta: payload });
-  if (error) { btn.disabled = false; toast(errorAmigable(error, 'La venta NO se guardó', 'tocá Cobrar de nuevo'), 'error', 0); return; }
+  if (error) {
+    btn.disabled = false;
+    // Presupuesto cobrado en otra pestaña: volver a tocar Cobrar no sirve, el mensaje de la base ya dice qué hacer
+    toast(/presupuesto ya se vendió/.test(error.message) ? error.message : errorAmigable(error, 'La venta NO se guardó', 'tocá Cobrar de nuevo'), 'error', 0);
+    return;
+  }
   if (imprimir) imprimirComprobante({ id: ventaId, created_at: new Date().toISOString(), cliente_nombre: payload.cliente_nombre, medio_pago: medio, items: payload.items });
   toast(`Venta Nº ${ventaId}: ${money(payload.items.reduce((s, i) => s + i.cantidad * i.precio_unit, 0))} · ${PAGOS[medio]}`, 'success', 6000);
   const agregadosMientras = venta.filter(v => !enviados.includes(v));

@@ -258,17 +258,18 @@ async function pedirGemini(apiKey, entrada, model, fetchFn, esperaMs) {
   };
 }
 
-/** Limpia la salida: renglones sin descripción fuera, cantidades/precios negativos a null. */
+/** Limpia la salida: renglones sin descripción fuera, cantidades/precios negativos (y costos $0) a null. */
 export function normalizarDatos(d) {
   const positivo = v => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+  const costo = v => (positivo(v) > 0 ? v : null);   // un costo $0 leído es casi siempre un error: queda a revisar
   const renglones = (Array.isArray(d.renglones) ? d.renglones : [])
     .filter(r => r && typeof r.descripcion === 'string' && r.descripcion.trim())
     .map(r => ({
       codigo: r.codigo ? String(r.codigo).trim() : null,
       descripcion: r.descripcion.trim(),
       cantidad: positivo(r.cantidad),
-      precio_unitario: positivo(r.precio_unitario),
-      legible: r.legible !== false && positivo(r.precio_unitario) !== null,
+      precio_unitario: costo(r.precio_unitario),
+      legible: r.legible !== false && costo(r.precio_unitario) !== null,
       nota: r.nota || null,
     }));
   const advertencias = Array.isArray(d.advertencias) ? d.advertencias.filter(Boolean).map(String) : [];

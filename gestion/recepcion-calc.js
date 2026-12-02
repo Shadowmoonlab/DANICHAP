@@ -2,7 +2,7 @@
 // el "Total de la factura" (subtotal sin IVA + IVA 21% + percepciones). Los costos de los renglones van SIN IVA
 // (son el costo del stock); el total con IVA es lo que se guarda en la compra (cuenta corriente y Libro diario).
 
-import { numeroAR } from './texto.js?v=49';
+import { numeroAR } from './texto.js?v=50';
 
 const IVA = 21;                 // %
 const MAX_PERCEPCIONES = 0.1;   // al reabrir una carga: más del 10% del subtotal ya no se toma como percepciones
@@ -22,6 +22,10 @@ export function precioDeFactura(articulo, facturaPrecio) {
   if (facturaPrecio !== 'lista') return { precio: neto ?? lista ?? null, sinLista: false };
   return { precio: lista ?? neto ?? null, sinLista: lista == null && neto != null };
 }
+
+/** Renglón que no se puede confirmar todavía: ilegible, sin cantidad o descripción, sin producto elegido, o con costo vacío o $0
+ *  (a $0 nacería un producto gratis en la web o el costo propio quedaría en 0). */
+export const renglonIncompleto = f => !f.legible || !(f.costo > 0) || !f.cantidad || !f.descripcion.trim() || (f.accion === 'stock' && !f.producto_id);
 
 /** Si al completar por código se puede poner el costo de la lista: vacío o puesto por la lista (no tipeado a mano). */
 export const pisaCosto = f => f.costo == null || f.costoAuto === true;

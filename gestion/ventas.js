@@ -1,8 +1,8 @@
 // gestion/ventas.js — Historial de ventas con ganancia real y cierre de caja por forma de pago.
-import { $, h, icon, vacio, db, toast, money, fecha, fechaCorta, PAGOS, hoyISO, openModal, closeModal, confirmar, registrarVista, unaVez } from './core.js?v=49';
-import { imprimirComprobante } from './comprobante.js?v=49';
-import { calcularCierre, leerDiferencia } from './caja-calc.js?v=49';
-import { numeroAR } from './texto.js?v=49';
+import { $, h, icon, vacio, db, toast, money, fecha, fechaCorta, PAGOS, hoyISO, openModal, closeModal, confirmar, registrarVista, unaVez } from './core.js?v=50';
+import { imprimirComprobante } from './comprobante.js?v=50';
+import { calcularCierre, leerDiferencia } from './caja-calc.js?v=50';
+import { numeroAR } from './texto.js?v=50';
 
 let pedidoVentas = 0;   // si se cambia el filtro rápido, la respuesta vieja no pisa a la nueva
 async function cargar() {
@@ -88,12 +88,9 @@ export async function verVenta(v) {
       !v.anulada ? h('button', { class: 'btn btn-red', onclick: async () => {
         closeModal();
         if (!(await confirmar('Anular venta', `¿Anular la venta Nº ${v.id}? No se borra: queda tachada, deja de sumar en la caja y lo vendido vuelve al stock.`, { ok: 'Anular', peligro: true }))) return;
-        // anular_venta (docs/gestion-v4.sql) devuelve el stock, saca lo pendiente de Reposición y reabre el presupuesto.
-        // Sin ese SQL todavía aplicado, se anula como antes (solo la marca).
-        let { error } = await db.rpc('anular_venta', { p_id: v.id });
-        if (error && /anular_venta/.test(error.message) && /find|exist/i.test(error.message)) {
-          ({ error } = await db.from('ventas').update({ anulada: true }).eq('id', v.id));
-        }
+        // anular_venta (docs/gestion-v17.sql) devuelve el stock, saca lo pendiente de Reposición y reabre el presupuesto.
+        // Si falla, se avisa y la venta queda como estaba (marcarla anulada sin devolver el stock dejaba el stock mal)
+        const { error } = await db.rpc('anular_venta', { p_id: v.id });
         if (error) return toast(error.message, 'error');
         toast('Venta anulada'); cargar();
       } }, icon('block'), 'Anular') : null,

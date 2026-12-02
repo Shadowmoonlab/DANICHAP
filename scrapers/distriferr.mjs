@@ -75,8 +75,10 @@ export function filtrosDelPanel(html) {
       .replace(/\\(.)/g, '$1').split(',');   // texto de JS: "PUERTAS\/CAPOT" = "PUERTAS/CAPOT"
     return [...new Set([...deSelect, ...deVar].filter(v => v.trim()))];
   };
+  // Sin el descuento a la vista se guardarían todos los costos al precio de lista: mejor cortar con error
   const pct = Number(html.match(/var\s+pDescuento\s*=\s*([\d.]+)/)?.[1]);
-  return { rubros: opciones('r', 'rubros'), marcas: opciones('m', 'marcas'), descuentoPct: Number.isFinite(pct) && pct < 100 ? pct : 0 };
+  if (!Number.isFinite(pct) || pct >= 100) throw new Error('No pude leer el descuento del cliente en /panel/ (var pDescuento): no guardo costos sin descuento');
+  return { rubros: opciones('r', 'rubros'), marcas: opciones('m', 'marcas'), descuentoPct: pct };
 }
 
 const latin1Url = v => [...Buffer.from(v, 'latin1')].map(b => (/[A-Za-z0-9_.~-]/.test(String.fromCharCode(b))

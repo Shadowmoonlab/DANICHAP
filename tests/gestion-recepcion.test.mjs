@@ -2,7 +2,7 @@
 // Datos inventados (códigos y precios de prueba).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { precioDeFactura, totalFactura, estadoDelTotal, difiereDelLeido, leerPercepciones, pisaCosto } from '../gestion/recepcion-calc.js';
+import { precioDeFactura, totalFactura, estadoDelTotal, difiereDelLeido, leerPercepciones, pisaCosto, renglonIncompleto } from '../gestion/recepcion-calc.js';
 
 const ARTICULO = { precio_lista: 1000.5, precio_neto: 864.43 };
 
@@ -96,4 +96,16 @@ test('difiereDelLeido: avisa si el total leído y el calculado difieren en más 
   assert.equal(difiereDelLeido(12100, 12102), true);
   assert.equal(difiereDelLeido(null, 12100), false);
   assert.equal(difiereDelLeido(undefined, 12100), false);
+});
+
+test('renglonIncompleto: costo vacío o $0 queda para revisar (no se confirma ni se crea un producto a $0)', () => {
+  const bien = { legible: true, costo: 1500, cantidad: 2, descripcion: 'Óptica', accion: 'crear' };
+  assert.equal(renglonIncompleto(bien), false);
+  assert.equal(renglonIncompleto({ ...bien, costo: 0 }), true);
+  assert.equal(renglonIncompleto({ ...bien, costo: null }), true);
+  assert.equal(renglonIncompleto({ ...bien, cantidad: null }), true);
+  assert.equal(renglonIncompleto({ ...bien, descripcion: '  ' }), true);
+  assert.equal(renglonIncompleto({ ...bien, legible: false }), true);
+  assert.equal(renglonIncompleto({ ...bien, accion: 'stock', producto_id: null }), true);
+  assert.equal(renglonIncompleto({ ...bien, accion: 'stock', producto_id: 'p1' }), false);
 });

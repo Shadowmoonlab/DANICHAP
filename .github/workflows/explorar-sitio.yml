@@ -1,8 +1,10 @@
 name: Explorar sitio de distribuidor
 
 # Se corre a mano (Actions → Explorar sitio → Run workflow). "todos" explora los 9 sitios en paralelo.
-# Deja UN artifact descargable (exploracion-<sitio> o exploracion-todos) con el HTML, capturas y los
-# datos que carga cada sitio ya logueado. Las credenciales quedan tapadas como [OCULTO].
+# Deja UN artifact descargable (exploracion-<sitio> o exploracion-todos). El repo es PÚBLICO: el artifact y los logs
+# los puede bajar cualquiera con cuenta de GitHub. Por eso, por defecto, solo trae la ESTRUCTURA (URLs, métodos,
+# status, títulos y nombres de las claves de los JSON), sin valores, sin HTML y sin capturas. El material completo
+# (con los datos de la cuenta de Daniel) solo con "completo" tildado; mejor correrlo en la PC: node scrapers/explorar.mjs.
 on:
   workflow_dispatch:
     inputs:
@@ -12,6 +14,11 @@ on:
         default: todos
         type: choice
         options: [todos, resumenes, delviso, cromosol, otero, prautopartes, goicoechea, tytsa, primeraalternativa, lidercar, distrisuper, distriferr, fal, dm]
+      completo:
+        description: 'ATENCIÓN: sube HTML, capturas y respuestas enteras con la sesión de Daniel (saldos, costos, datos del cliente) a un artifact que cualquiera puede bajar (el repo es público). Dejalo destildado salvo que sea imprescindible.'
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   explorar:
@@ -36,6 +43,7 @@ jobs:
       - name: Explorar ${{ matrix.sitio }}
         run: node scrapers/explorar.mjs ${{ matrix.sitio }}
         env:
+          EXPLORAR_COMPLETO: ${{ inputs.completo && '1' || '' }}
           DELVISO_USER: ${{ secrets.DELVISO_USER }}
           DELVISO_PASSWORD: ${{ secrets.DELVISO_PASSWORD }}
           CROMOSOL_USER: ${{ secrets.CROMOSOL_USER }}
@@ -84,5 +92,5 @@ jobs:
         with:
           name: exploracion-${{ inputs.sitio }}
           path: exploracion
-          # Trae páginas con sesión iniciada (precios de cliente): el repo es público, así que dura lo mínimo
+          # Con "completo" trae páginas con sesión iniciada (precios de cliente): el repo es público, así que dura lo mínimo
           retention-days: 1

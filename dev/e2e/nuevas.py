@@ -392,6 +392,31 @@ def cobrar_lento(page):
     return "queda en la venta siguiente"
 
 
+@paso("Anular venta: si falla la anulación en la base, avisa el error y la venta NO queda anulada a medias")
+def anular_sin_respaldo(page):
+    vid = page.evaluate("""async () => (await _supabase.rpc('registrar_venta', { p_venta: { medio_pago: 'efectivo',
+        items: [{ descripcion: 'Prueba anular sin respaldo', cantidad: 1, precio_unit: 1000, reponer: false }] } })).data""")
+    assert vid, "no se pudo crear la venta de prueba"
+    try:
+        # La base contesta como si anular_venta no existiera (así se activaba el respaldo que solo marcaba "anulada")
+        page.evaluate("""() => { const f = window.fetch; window.fetch = (u, o) => String(u).includes('rpc/anular_venta')
+            ? Promise.resolve(new Response(JSON.stringify({ code: 'PGRST202', message: 'Could not find the function public.anular_venta(p_id) in the schema cache' }),
+                { status: 404, headers: { 'Content-Type': 'application/json' } })) : f(u, o); }""")
+        vista(page, "ventas")
+        page.locator("#ventas-body tr", has=page.locator("td", has_text=re.compile(rf"^{vid}$"))).first.click()
+        page.click("#modal-foot button:has-text('Anular')")
+        page.click("#modal-foot button:text-is('Anular')")
+        expect(page.locator("#toast-container *").filter(has_text="anular_venta").first).to_be_visible(timeout=8000)
+        v = page.evaluate(f"async () => (await _supabase.from('ventas').select('anulada').eq('id', {vid})).data[0]")
+        assert not v["anulada"], "la venta quedó marcada anulada sin devolver el stock"
+    finally:
+        page.goto(f"{BASE}/gestion.html")   # saca el fetch simulado
+        page.wait_for_load_state("networkidle")
+        expect(page.locator("#g-user")).not_to_be_empty(timeout=8000)
+        page.evaluate(f"async () => _supabase.rpc('anular_venta', {{ p_id: {vid} }})")
+    return f"venta Nº {vid}: error a la vista y sigue sin anular"
+
+
 @paso("Admin de productos: una categoría con HTML se muestra como texto (no se ejecuta)")
 def admin_xss(page):
     raro = "<img src=x onerror=window.__xss=1>"
@@ -653,9 +678,11 @@ def caja_cierre_proveedor(page):
     return f"esperado +$ 70.000 · contado igual → «{dif['texto']}» · transferencia fuera de la caja"
 
 
-@paso("Recepción: 'Pagado al contado' anota el pago y la compra queda saldada")
+@paso("Recepción: 'Pagado al contado' anota el pago (con fecha de hoy aunque la factura sea de ayer) y la compra queda saldada")
 def recepcion_contado(page):
     nro = f"CC-{int(time.time())}-C"
+    hoy = hoy_iso(page)
+    ayer = page.evaluate("d => { const f = new Date(d + 'T12:00:00Z'); f.setUTCDate(f.getUTCDate() - 1); return f.toISOString().slice(0, 10); }", hoy)
     base = float(cc_saldo(page)["saldo"])
     vista(page, "recepcion")
     page.click("button:has-text('Cargar a mano')")
@@ -665,6 +692,8 @@ def recepcion_contado(page):
     expect(page.locator("#recepcion-trabajo input[aria-label='Pagado al contado']")).to_be_visible(timeout=5000)
     page.fill("#recepcion-trabajo input[placeholder='0001-00012345']", nro)
     page.locator("#recepcion-trabajo input[placeholder='0001-00012345']").dispatch_event("change")
+    page.fill("#recepcion-trabajo input[type=date]", ayer)   # la factura llegó con fecha de ayer y se paga hoy
+    page.locator("#recepcion-trabajo input[type=date]").dispatch_event("change")
     page.fill(".tbl-recep input[aria-label='Descripción']", "Prueba pagado al contado")
     page.locator(".tbl-recep input[aria-label='Costo unitario']").first.click()
     page.keyboard.type("30.000")
@@ -676,15 +705,17 @@ def recepcion_contado(page):
     expect(page.locator("#modal-body")).to_contain_text("pagada al contado")
     page.click("#modal-foot button:has-text('Sí, cargar')")
     expect(page.locator("#toast-container *").filter(has_text="cargada y pagada").first).to_be_visible(timeout=8000)
-    rec = page.evaluate("async nro => (await _supabase.from('recepciones').select('id, total').eq('nro_comprobante', nro)).data[0]", nro)
+    rec = page.evaluate("async nro => (await _supabase.from('recepciones').select('id, total, fecha').eq('nro_comprobante', nro)).data[0]", nro)
     pend = float(page.evaluate("async id => (await _supabase.rpc('saldo_recepcion', { p_id: id })).data", rec["id"]))
-    pago = page.evaluate("""async id => (await _supabase.from('pagos_aplicaciones').select('monto, pago:pagos_proveedor(id, monto, medio, anulado)')
+    pago = page.evaluate("""async id => (await _supabase.from('pagos_aplicaciones').select('monto, pago:pagos_proveedor(id, monto, medio, anulado, fecha)')
         .eq('recepcion_id', id)).data""", rec["id"])
     saldo = float(cc_saldo(page)["saldo"])
     try:
         # a mano suma IVA 21% por defecto: 30.000 + 6.300 (lo pagado al contado es el total de la factura)
         assert float(rec["total"]) == 36300 and pend == 0, f"compra {rec} · falta pagar {pend}"
         assert len(pago) == 1 and float(pago[0]["monto"]) == 36300 and pago[0]["pago"]["medio"] == "efectivo", f"pago: {pago}"
+        # la compra queda con la fecha de la factura; el pago sale de la caja de HOY (la de ayer ya se cerró)
+        assert rec["fecha"] == ayer and pago[0]["pago"]["fecha"] == hoy, f"fechas: compra {rec['fecha']} (esperaba {ayer}), pago {pago[0]['pago']['fecha']} (esperaba {hoy})"
         assert saldo == base, f"el saldo del proveedor cambió: {base} → {saldo}"
         # al corregir esa carga no se ofrece "Pagado al contado" (el pago ya está hecho)
         page.locator("#recepcion-body tr", has_text=nro).locator("button:has-text('Corregir')").click()
@@ -1113,7 +1144,7 @@ def main():
         page.on("pageerror", lambda e: errores.append(f"JS: {e}"))
         page.on("console", lambda m: m.type == "error" and not any(x in m.text for x in ("frame-ancestors", "X-Frame")) and errores.append(f"consola: {m.text[:200]}"))
         for f in (entrar, francar, gomez, liqui, reposiciones, mello, joel_dolares, cotizacion, busqueda, filtros, ganancia, a_mano, tipeo, resaltado,
-                  gasto_miles, caja_miles, corregir_carga, ventas_mil, comparar_barato, cobrar_lento, admin_xss,
+                  gasto_miles, caja_miles, corregir_carga, ventas_mil, comparar_barato, cobrar_lento, anular_sin_respaldo, admin_xss,
                   cc_compra, cc_pago, cc_nota, cc_libro, cc_anular, cc_vencido, caja_corte, caja_cierre_proveedor, recepcion_contado, recepcion_enter_contado,
                   recepcion_dm_lista, recepcion_iva, recepcion_ia_total, cc_sin_null, cc_celular,
                   sc_facturas, sc_plazo, sc_por_total, sc_celular, celular):

@@ -39,21 +39,33 @@ export async function iniciarSesion() {
   return { token, usuario };
 }
 
+/** Descuento del cliente (respuesta de /lupa/clients): el de la marca si tiene uno propio, si no el general. Sin el dato, error. */
+export function descuentosDelCliente(cli) {
+  const c = Array.isArray(cli?.data) ? cli.data[0] : (cli?.data ?? cli);
+  const general = numero(c?.general_discount);
+  if (general == null || general < 0 || general >= 100) throw new Error('No pude leer el descuento del cliente en Lupa (general_discount falta o no es un %): no guardo costos sin descuento');
+  const porMarca = new Map((c?.BrandClientsDiscounts ?? []).map(d => {
+    const pct = numero(d.percentage);
+    if (pct == null || pct < 0 || pct >= 100) throw new Error(`No pude leer el descuento de la marca ${d.brand_code} en Lupa: no guardo costos con otro descuento`);
+    return [String(d.brand_code), pct];
+  }));
+  return { general, porMarca };
+}
+
 async function scrape() {
   const { token, usuario } = await iniciarSesion();
 
   // Descuentos del cliente, nombres de rubro y la 1ª página, a la vez
   const url = n => `${API}/articles?search=&page=${n}&rubroCodes=&brandCar=&modelCar=&brandCodes=&limit=${POR_PAGINA}`;
   const [cli, superRubros, primera] = await Promise.all([
-    pedir(`${API}/clients?particularCode=${encodeURIComponent(usuario)}`, { token }).catch(() => null),
+    // Sin el descuento no se sigue: guardaría todos los costos al precio de lista (sin la URL: lleva el nº de cliente)
+    pedir(`${API}/clients?particularCode=${encodeURIComponent(usuario)}`, { token })
+      .catch(e => { throw new Error(`No pude leer el descuento del cliente en Lupa (${/HTTP \d+/.exec(e.message)?.[0] ?? e.message})`); }),
     pedir(`${API}/articles/getSuperRubros`, { token }).catch(() => null),
     pedir(url(1), { token }),
   ]);
 
-  // Descuento del cliente: el de la marca si tiene uno propio, si no el general
-  const c = Array.isArray(cli?.data) ? cli.data[0] : (cli?.data ?? cli);
-  const general = numero(c?.general_discount) ?? 0;
-  const porMarca = new Map((c?.BrandClientsDiscounts ?? []).map(d => [String(d.brand_code), numero(d.percentage)]));
+  const { general, porMarca } = descuentosDelCliente(cli);
   console.log(`[distrisuper] descuento general ${general}%, ${porMarca.size} marcas con descuento propio`);
 
   // Nombre de rubro: los artículos traen solo el código ("00109"); getSuperRubros agrupa códigos con nombre

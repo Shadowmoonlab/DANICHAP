@@ -4,9 +4,9 @@
 import {
   $, h, icon, vacio, db, toast, money, fechaCorta, estado, nombreProveedor, precioVenta, debounce,
   buscarStock, confirmar, registrarVista, actualizarBadgeRepo, hoyISO, unaVez, aPesos, proveedor,
-} from './core.js?v=49';
-import { normalizar, numeroAR } from './texto.js?v=49';
-import { precioDeFactura, totalFactura, estadoDelTotal, difiereDelLeido, leerPercepciones, pisaCosto } from './recepcion-calc.js?v=49';
+} from './core.js?v=50';
+import { normalizar, numeroAR } from './texto.js?v=50';
+import { precioDeFactura, totalFactura, estadoDelTotal, difiereDelLeido, leerPercepciones, pisaCosto, renglonIncompleto } from './recepcion-calc.js?v=50';
 
 const CATEGORIAS = [
   ['mecanica', 'Mecánica'], ['iluminacion', 'Iluminación'], ['faros', 'Faros'], ['opticas', 'Ópticas'],
@@ -322,7 +322,7 @@ function renderEditor() {
     stock: activas.filter(f => f.accion === 'stock').length,
     nuevos: activas.filter(f => f.accion === 'crear').length,
     pedidos: activas.filter(f => f.repo).length,
-    revisar: activas.filter(f => !f.legible || f.costo == null || !f.cantidad || !f.descripcion.trim() || (f.accion === 'stock' && !f.producto_id)).length,
+    revisar: activas.filter(renglonIncompleto).length,
     subiendo: activas.some(f => f.subiendoFoto),
   };
 
@@ -398,7 +398,7 @@ function renderEditor() {
       h('div', {},
         h('div', { class: 'recep-total num' }, totalTextos[2]),
         h('div', { class: 'muted' }, `Total de la factura · ${activas.length} renglones · ${resumen.stock} suman stock · ${resumen.nuevos} productos nuevos · ${resumen.pedidos} coinciden con pedidos`),
-        resumen.revisar ? h('div', { class: 'falta' }, `⚠ ${resumen.revisar} renglón(es) incompletos: completá cantidad, costo o el producto antes de confirmar.`) : null,
+        resumen.revisar ? h('div', { class: 'falta' }, `⚠ ${resumen.revisar} renglón(es) incompletos: completá cantidad, costo (no puede ser $0) o el producto antes de confirmar.`) : null,
         resumen.subiendo ? h('div', { class: 'falta' }, 'Esperá a que termine de subir la foto.') : null),
       h('div', { class: 'acciones' },
         h('button', { class: 'btn btn-lg', onclick: cargarLista }, 'Cancelar'),
@@ -501,11 +501,12 @@ const confirmarRecepcion = unaVez(async (btn, suma, resumen) => {
       ? db.from('productos').update({ imagen_url: creadas[i].imagen_url }).eq('id', it.producto_id) : null));
     if (!items || res.some(r => r?.error)) toast('La compra quedó cargada, pero alguna foto no se guardó: ponela desde Admin → Productos', 'error');
   }
-  // Pagado al contado: el pago por el total, aplicado a esta compra. Si falla, la compra igual queda cargada
+  // Pagado al contado: el pago por el total, aplicado a esta compra. Si falla, la compra igual queda cargada.
+  // Con la fecha de HOY (la plata sale hoy): con la de la factura caía en la caja de un día ya cerrado
   let pagada = false;
   if (alContado) {
     const { error: errorPago } = await db.rpc('registrar_pago_proveedor', { p: {
-      proveedor: b.proveedor, fecha: datosRecepcion.fecha, monto: datosRecepcion.total, medio,
+      proveedor: b.proveedor, fecha: hoyISO(), monto: datosRecepcion.total, medio,
       nota: `Pagado al contado${b.nro ? ` · Nº ${b.nro}` : ''}`,
       aplicaciones: [{ recepcion_id: id, monto: datosRecepcion.total }],
     } });
