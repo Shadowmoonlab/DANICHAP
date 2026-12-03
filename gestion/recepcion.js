@@ -4,9 +4,9 @@
 import {
   $, h, icon, vacio, db, toast, money, fechaCorta, estado, nombreProveedor, precioVenta, debounce,
   buscarStock, confirmar, registrarVista, actualizarBadgeRepo, hoyISO, unaVez, aPesos, proveedor, errorAmigable,
-} from './core.js?v=56';
-import { normalizar, numeroAR } from './texto.js?v=56';
-import { precioDeFactura, totalFactura, estadoDelTotal, difiereDelLeido, leerPercepciones, pisaCosto, renglonIncompleto, recalcularCosto } from './recepcion-calc.js?v=56';
+} from './core.js?v=57';
+import { normalizar, numeroAR } from './texto.js?v=57';
+import { precioDeFactura, totalFactura, estadoDelTotal, difiereDelLeido, leerPercepciones, pisaCosto, renglonIncompleto, recalcularCosto } from './recepcion-calc.js?v=57';
 
 const CATEGORIAS = [
   ['mecanica', 'Mecánica'], ['iluminacion', 'Iluminación'], ['faros', 'Faros'], ['opticas', 'Ópticas'],
@@ -358,6 +358,11 @@ function renderEditor() {
     : null;
   const bloqueTotal = h('div', { class: 'recep-factura', role: 'group', 'aria-label': 'Total de la factura' },
     h('h4', {}, 'Total de la factura'),
+    // Suma de los "Desc. %" de cada renglón (el subtotal ya viene con esos descuentos aplicados)
+    (() => {
+      const ahorro = Math.round(activas.reduce((s, f) => s + ((f.costoBase ?? f.costo ?? 0) - (f.costo ?? 0)) * (f.cantidad ?? 0), 0) * 100) / 100;
+      return ahorro > 0 ? h('div', { class: 'recep-factura-fila' }, h('span', {}, 'Descuentos por artículo'), h('span', { class: 'num' }, '− ' + plata(ahorro))) : null;
+    })(),
     h('div', { class: 'recep-factura-fila' }, h('span', {}, 'Subtotal (sin IVA)'), h('span', { class: 'num' }, plata(tf.subtotal))),
     h('div', { class: 'recep-factura-fila' },
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: b.sumaIva, 'aria-label': 'Suma IVA 21%',
