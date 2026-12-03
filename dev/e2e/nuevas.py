@@ -503,7 +503,7 @@ def cc_pago(page):
     expect(remito.locator(".cc-aplica")).to_contain_text("40.000")
     page.locator("#modal-body select[aria-label='Cómo pagaste']").select_option("transferencia")
     page.fill("#modal-body input[aria-label='Nota del pago']", "Prueba e2e")
-    page.click("#modal-foot button:has-text('Guardar pago')")
+    page.click("#cc-pago-confirmar")
     expect(page.locator("#toast-container *").filter(has_text=re.compile("Pago Nº")).first).to_be_visible(timeout=8000)
     s = cc_saldo(page)
     assert float(s["saldo"]) == CC["base"] + 60000, f"saldo después del pago: {s['saldo']}"

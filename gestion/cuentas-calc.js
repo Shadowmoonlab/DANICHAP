@@ -12,11 +12,12 @@ const pesos = c => c / 100;
  * @param {{id: number, fecha: string, pendiente: number}[]} remitos  los remitos a los que se puede aplicar
  * @returns {{ aplicaciones: {recepcion_id: number, monto: number}[], aCuenta: number }}  lo que sobra queda "a cuenta"
  */
-export function repartirPago(monto, remitos) {
+export function repartirPago(monto, remitos, ordenar = true) {   // ordenar=false: en el orden que vienen (el que tildó Daniel)
   let queda = Math.max(0, centavos(monto));
   const aplicaciones = [];
-  const ordenados = [...remitos].filter(r => centavos(r.pendiente) > 0)
-    .sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)) || a.id - b.id);
+  const utiles = [...remitos].filter(r => centavos(r.pendiente) > 0);
+  const ordenados = !ordenar ? utiles
+    : utiles.sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)) || a.id - b.id);
   for (const r of ordenados) {
     if (queda <= 0) break;
     const m = Math.min(queda, centavos(r.pendiente));
@@ -257,6 +258,20 @@ export function descuentoPronto(base, pct) {
 }
 
 /**
+ * Pago de las facturas tildadas con el descuento del proveedor aplicado factura por factura:
+ * lo que se paga + lo que se descuenta = lo que debe cada una, así quedan canceladas completas.
+ * @returns {{ bruto: number, descuento: number, neto: number, filas: {recepcion_id: number, pago: number, descuento: number}[] }}
+ */
+export function planPago(remitos, pct) {
+  const filas = remitos.filter(r => centavos(r.pendiente) > 0).map(r => {
+    const debe = centavos(r.pendiente), d = centavos(descuentoPronto(pesos(debe), pct));
+    return { recepcion_id: r.id, pago: pesos(debe - d), descuento: pesos(d), debe };
+  });
+  const suma = k => pesos(filas.reduce((s, f) => s + (k === 'debe' ? f.debe : centavos(f[k])), 0));
+  return { bruto: suma('debe'), descuento: suma('descuento'), neto: suma('pago'), filas: filas.map(({ debe, ...f }) => f) };
+}
+
+/**
  * Resumen leído de un PDF (edge function leer-factura con tipo 'resumen') → fila de resumenes_proveedor, con la misma
  * forma que guardan los robots (detalle: [{ comprobante, fecha, vence, total, saldo, condicion }]). Sin saldo legible: null.
  */
@@ -300,11 +315,21 @@ export function ordenarCheques(cheques) {
 /* ── Precisiones de Daniel: varios descuentos por proveedor (proveedores.descuentos) y buscador ── */
 const pctValido = p => Number.isFinite(p) && p > 0 && p < 100;
 
-/** Descuentos por pronto pago guardados en el proveedor: [{ nombre, pct }], sin los renglones inválidos. */
+/** "10+4" (o "10 + 4", "2,5") → [10, 4]; null si algún % no sirve. */
+export function leerPcts(txt) {
+  const l = String(txt ?? '').split('+').map(t => Number(t.trim().replace(',', '.')));   // un % no tiene miles: "5.5" y "5,5" son cinco y medio
+  return l.length && l.every(pctValido) ? l : null;
+}
+
+/** % equivalente de descuentos en cascada: 10+4 → 13,6 (100.000 → 90.000 → 86.400). */
+export const pctEfectivo = pcts => Math.round((100 - pcts.reduce((resto, p) => resto * (100 - p) / 100, 100)) * 1e6) / 1e6;
+
+/** Descuentos por pronto pago guardados en el proveedor: [{ nombre, pct, pcts? }] (pcts: la cascada "10+4"), sin los renglones inválidos. */
 export function descuentosDe(p) {
   return (Array.isArray(p?.descuentos) ? p.descuentos : [])
     .filter(d => d && typeof d === 'object' && pctValido(Number(d.pct)))
-    .map(d => ({ nombre: String(d.nombre ?? '').trim(), pct: Number(d.pct) }));
+    .map(d => ({ nombre: String(d.nombre ?? '').trim(), pct: Number(d.pct),
+      ...(Array.isArray(d.pcts) && d.pcts.length > 1 && d.pcts.every(x => pctValido(Number(x))) ? { pcts: d.pcts.map(Number) } : {}) }));
 }
 
 /**
@@ -317,9 +342,9 @@ export function leerDescuentos(filas) {
     const nombre = String(f?.nombre ?? '').trim().slice(0, 80);
     const txt = String(f?.pct ?? '').trim();
     if (!nombre && !txt) continue;
-    const pct = Number(txt.replace(',', '.'));   // un % no tiene miles: "5.5" y "5,5" son cinco y medio
-    if (!txt || !pctValido(pct)) return { lista: [], error: `El descuento${nombre ? ` "${nombre}"` : ''} va en %: un número mayor a 0 y menor a 100` };
-    lista.push({ nombre, pct });
+    const pcts = leerPcts(txt);
+    if (!pcts) return { lista: [], error: `El descuento${nombre ? ` "${nombre}"` : ''} va en %: un número mayor a 0 y menor a 100 (o varios con +, como 10+4)` };
+    lista.push(pcts.length > 1 ? { nombre, pct: pctEfectivo(pcts), pcts } : { nombre, pct: pcts[0] });
   }
   return { lista, error: null };
 }

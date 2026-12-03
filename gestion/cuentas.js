@@ -5,14 +5,14 @@
 import {
   $, h, icon, vacio, db, toast, money, fechaCorta, hoyISO, openModal, closeModal, confirmar, registrarVista, unaVez,
   errorAmigable, estado, linkWhatsApp, proveedor, mostrarVista,
-} from './core.js?v=57';
-import { numeroAR } from './texto.js?v=57';
+} from './core.js?v=59';
+import { numeroAR } from './texto.js?v=59';
 import {
-  repartirPago, ordenarCuentas, totalAdeudado, diasVencido, textoResumen, compararResumen, tituloMovimiento,
+  repartirPago, planPago, ordenarCuentas, totalAdeudado, diasVencido, textoResumen, compararResumen, tituloMovimiento,
   sinCargar, plazoSugerido, mismoNumero, importeDoc, compraPorTotal, compraDesdeResumen, notaDesdeResumen,
   porCuenta, descuentoPronto, baseDescuento, resumenDesdeLectura, avisoVencimientos, ordenarCheques, descuentosDe, leerDescuentos, coincideProveedor, visibleCuenta,
   tableroDeuda, chequesPorCobrar, diferenciaResumenes,
-} from './cuentas-calc.js?v=57';
+} from './cuentas-calc.js?v=59';
 
 const MEDIOS = { efectivo: 'Efectivo', transferencia: 'Transferencia', cheque: 'Cheque', echeq: 'Echeq' };
 const TRAMOS = [['vencido_30', 'vencido 1 a 30 días', 'chip-amber'], ['vencido_60', 'vencido 31 a 60 días', 'chip-vencido'],
@@ -472,52 +472,96 @@ function registrarPago(f) {
   const descuentos = descuentosDe(proveedor(f.proveedor));
   const elegirDesc = h('select', { class: 'select', id: 'cc-pago-desc', 'aria-label': 'Descuento por pronto pago' },
     h('option', { value: '' }, 'Sin descuento'), ...descuentos.map((d, i) => h('option', { value: String(i) }, nombreDescuento(d))));
+  elegirDesc.value = descuentos.length ? '0' : '';   // el descuento viene puesto: se aplica solo (se puede sacar)
+  const aplicarDesc = h('input', { type: 'checkbox', id: 'cc-pago-desc-si', checked: true });
   const textoDesc = h('p', { class: 'hint cc-hint', id: 'cc-pago-desc-texto', 'aria-live': 'polite' });
   let descuento = 0;
-  const descElegido = () => (elegirDesc.value === '' ? null : descuentos[Number(elegirDesc.value)]);
+  const descElegido = () => (descuentos.length === 1 ? (aplicarDesc.checked ? descuentos[0] : null) : elegirDesc.value === '' ? null : descuentos[Number(elegirDesc.value)]);
   // Pago a cuenta: no se aplica a ninguna factura; queda a favor y baja el saldo igual
   const aCuenta = h('input', { type: 'checkbox', id: 'cc-pago-a-cuenta', 'aria-label': 'Pago a cuenta' });
   const cajaRemitos = h('div', {});
 
-  const casillas = remitos.map(r => ({ r, input: h('input', { type: 'checkbox', checked: true, 'aria-label': `Aplicar a ${r.nro_comprobante ? `Nº ${r.nro_comprobante}` : 'compra'} del ${fechaCorta(r.fecha)}` }),
+  // Las facturas arrancan sin tildar: Daniel elige cuáles paga y el total se suma solo (después lo puede cambiar)
+  const casillas = remitos.map(r => ({ r, input: h('input', { type: 'checkbox', 'aria-label': `Pagar ${r.nro_comprobante ? `Nº ${r.nro_comprobante}` : 'boleta'} del ${fechaCorta(r.fecha)}` }),
     aplica: h('b', { class: 'num cc-aplica' }) }));
-  cajaRemitos.append(h('label', { class: 'label' }, 'Qué remitos pagás'),
-    h('p', { class: 'hint cc-hint' }, 'Se paga primero el más viejo. Destildá el que no quieras pagar ahora.'),
+  const todas = h('button', { class: 'btn btn-sm', type: 'button', id: 'cc-tildar-todas', onclick: () => {
+    const tildar = casillas.some(c => !c.input.checked);
+    casillas.forEach(c => { c.input.checked = tildar; });
+    orden.length = 0; if (tildar) orden.push(...casillas);
+    manual = false; recalcular();
+  } }, 'Tildar todas');
+  cajaRemitos.append(h('div', { class: 'cc-reparto-cab' }, h('label', { class: 'label' }, 'Qué boletas pagás'), todas),
+    h('p', { class: 'hint cc-hint' }, 'Tocá las boletas que pagás: el total se suma solo. Si no tocás ninguna, se paga lo más viejo primero.'),
     h('div', { class: 'cc-reparto' }, ...casillas.map(({ r, input, aplica }) => h('label', { class: 'check cc-remito' }, input,
-      h('span', {}, r.nro_comprobante ? `Nº ${r.nro_comprobante}` : 'Compra', h('span', { class: 'muted' }, ` · ${fechaCorta(r.fecha)} · debe ${money(r.pendiente)}`)),
+      h('span', {}, r.nro_comprobante ? `Nº ${r.nro_comprobante}` : 'Boleta', h('span', { class: 'muted' }, ` · ${fechaCorta(r.fecha)} · debe ${money(r.pendiente)}`)),
       aplica))));
-  const resumen = h('div', { class: 'cc-reparto-res', 'aria-live': 'polite' });
+  const resumen = h('div', { class: 'cc-reparto-res cc-resumen-fijo', 'aria-live': 'polite' });
+  const confirmar = h('button', { class: 'btn btn-green btn-lg', id: 'cc-pago-confirmar', onclick: () => guardar() });
   let reparto = { aplicaciones: [], aCuenta: 0 };
+  let notasPorFactura = null;   // con el total exacto de lo tildado: una nota por factura, así quedan canceladas completas
+  let manual = false;           // Daniel escribió el total a mano: no se pisa con la suma
+  const orden = [];             // facturas tildadas, en el orden en que se tildaron
   const recalcular = () => {
-    const tildados = aCuenta.checked ? [] : casillas.filter(c => c.input.checked);
+    const tildados = aCuenta.checked ? [] : orden;
     cajaRemitos.classList.toggle('hidden', aCuenta.checked);
-    reparto = repartirPago(numeroAR(monto.value) || 0, tildados.map(c => c.r));
+    const d = descElegido();
+    const plan = planPago(tildados.map(c => c.r), d ? d.pct : 0);
+    if (!manual) monto.value = tildados.length ? String(plan.neto).replace('.', ',') : '';
+    const valor = numeroAR(monto.value) || 0;
+    const exacto = tildados.length > 0 && valor > 0 && centavos2(valor) === centavos2(plan.neto);
+    const destino = aCuenta.checked ? [] : (tildados.length ? tildados : casillas).map(c => c.r);
+    if (exacto) {
+      reparto = { aplicaciones: plan.filas.filter(x => x.pago > 0).map(x => ({ recepcion_id: x.recepcion_id, monto: x.pago })), aCuenta: 0 };
+      notasPorFactura = d ? plan.filas.filter(x => x.descuento > 0) : null;
+      descuento = d ? plan.descuento : 0;
+    } else {
+      reparto = repartirPago(valor, destino, !tildados.length);
+      notasPorFactura = null;
+      const base = d ? baseDescuento(valor, d.pct, destino.length ? destino.reduce((t, r) => t + r.pendiente, 0) : null) : 0;
+      descuento = d ? descuentoPronto(base, d.pct) : 0;
+    }
     for (const c of casillas) {
       const a = reparto.aplicaciones.find(x => x.recepcion_id === c.r.id);
       c.aplica.textContent = a ? `paga ${money(a.monto)}` : '';
     }
-    const valor = numeroAR(monto.value) || 0;
-    const d = descElegido();
-    const base = d ? baseDescuento(valor, d.pct, tildados.length ? tildados.reduce((s, c) => s + c.r.pendiente, 0) : null) : 0;
-    descuento = d ? descuentoPronto(base, d.pct) : 0;
-    textoDesc.textContent = !d ? '' : descuento
-      ? `Se carga una nota de crédito de ${money(descuento)} (${pctTexto(d.pct)} sobre ${money(base)}${tildados.length ? ' de los remitos tildados' : ''}).`
-      : 'Escribí el monto para calcular el descuento.';
-    resumen.textContent = !valor ? '' : aCuenta.checked ? 'Pago a cuenta: no se aplica a ninguna factura, queda a favor y baja el saldo.' : reparto.aCuenta > 0
-      ? `${remitos.length ? 'Sobran' : 'Quedan'} ${money(reparto.aCuenta)}: quedan a cuenta (igual bajan el saldo).`
-      : 'Todo el pago se aplica a los remitos tildados.';
+    textoDesc.textContent = !d ? '' : descuento ? `Te descuentan ${money(descuento)} (${nombreCorto(d)}).` : 'Tocá las boletas para ver el descuento.';
+    todas.textContent = orden.length === casillas.length && casillas.length ? 'Destildar todas' : 'Tildar todas';
+    const lineas = [];
+    if (exacto) {
+      lineas.push(`Boletas elegidas: ${tildados.length} · ${money(plan.bruto)}`);
+      if (d && plan.descuento > 0) lineas.push(`Descuento ${nombreCorto(d)}: − ${money(plan.descuento)}`);
+      lineas.push(['PAGÁS: ' + money(plan.neto), 'cc-pagas']);
+    } else if (valor) {
+      lineas.push(aCuenta.checked ? 'Pago a cuenta: no se aplica a ninguna factura, queda a favor y baja el saldo.' : reparto.aCuenta > 0
+        ? `${remitos.length ? 'Sobran' : 'Quedan'} ${money(reparto.aCuenta)}: quedan a cuenta (igual bajan el saldo).`
+        : `Todo el pago se aplica a ${tildados.length ? 'las boletas elegidas' : 'lo más viejo'}.`);
+      if (descuento > 0) lineas.push(`Descuento ${nombreCorto(d)}: − ${money(descuento)}`);
+      lineas.push(['PAGÁS: ' + money(valor), 'cc-pagas']);
+    }
+    resumen.replaceChildren(...lineas.map(t => (Array.isArray(t) ? h('div', { class: t[1] }, t[0]) : h('div', {}, t))));
+    confirmar.replaceChildren(icon('save'), valor > 0 ? `Confirmar pago de ${money(valor)}` : 'Confirmar pago');
   };
-  monto.addEventListener('input', recalcular);
-  casillas.forEach(c => c.input.addEventListener('change', recalcular));
-  elegirDesc.addEventListener('change', recalcular);
-  aCuenta.addEventListener('change', recalcular);
+  monto.addEventListener('input', () => { manual = true; recalcular(); });
+  for (const c of casillas) c.input.addEventListener('change', () => {
+    const k = orden.indexOf(c); if (k >= 0) orden.splice(k, 1);
+    if (c.input.checked) orden.push(c);
+    manual = false;   // al tildar o destildar el total vuelve a sumarse solo
+    recalcular();
+  });
+  for (const el of [elegirDesc, aplicarDesc]) el.addEventListener('change', () => { if (orden.length) manual = false; recalcular(); });
+  aCuenta.addEventListener('change', () => { if (!aCuenta.checked) manual = false; recalcular(); });
   recalcular();
 
   const guardar = unaVez(async () => {
     const valor = numeroAR(monto.value);
-    if (!(valor > 0)) { toast('Escribí cuánto pagaste', 'error'); monto.focus(); return; }
+    if (!(valor > 0)) { toast('Elegí las boletas o escribí el total a pagar', 'error'); monto.focus(); return; }
     recalcular();
     const cheque = esCheque();
+    // Boletas que quedan canceladas completas con este pago (más su descuento)
+    const dePor = id => Number(notasPorFactura?.find(x => x.recepcion_id === id)?.descuento ?? (reparto.aplicaciones.length === 1 ? descuento : 0));
+    const canceladas = reparto.aplicaciones.filter(a => { const r = remitos.find(x => x.id === a.recepcion_id);
+      return r && centavos2(a.monto) + centavos2(dePor(a.recepcion_id)) >= centavos2(r.pendiente); }).length;
+    const listo = v => canceladas ? `Listo: se ${canceladas === 1 ? 'canceló 1 boleta' : `cancelaron ${canceladas} boletas`} (pagaste ${money(v)})` : `Listo: pago de ${money(v)} a ${f.nombre} guardado`;
     const { data, error } = await db.rpc('registrar_pago_proveedor', { p: {
       proveedor: f.proveedor, fecha: fechaIn.value || hoyISO(), monto: valor, medio: medio.value,
       cheque_fecha_cobro: cheque ? chequeFecha.value || null : null,
@@ -532,42 +576,53 @@ function registrarPago(f) {
     // El descuento va después del pago: si falla, el pago ya quedó y se avisa qué falta cargar a mano
     const d = descElegido();
     if (d && descuento > 0) {
-      // Ligada a la factura solo si es una y entra en lo que le queda (si no, la nota baja el saldo igual, a cuenta)
+      // Total exacto de lo tildado: una nota por factura (cada una ligada a la suya). Si no: una sola nota, ligada solo si hay una factura y entra
       const unico = reparto.aplicaciones.length === 1 ? casillas.find(c => c.r.id === reparto.aplicaciones[0].recepcion_id) : null;
       const ligar = unico && centavos2(reparto.aplicaciones[0].monto) + centavos2(descuento) <= centavos2(unico.r.pendiente);
-      const { error: errorNota } = await db.rpc('registrar_nota_proveedor', { p: {
-        proveedor: f.proveedor, fecha: fechaIn.value || hoyISO(), tipo: 'credito', monto: descuento,
-        motivo: `Descuento por pronto pago ${nombreDescuento(d)} · pago Nº ${data}`,
-        recepcion_id: ligar ? unico.r.id : null,
-      } });
+      const notas = notasPorFactura ?? [{ recepcion_id: ligar ? unico.r.id : null, descuento }];
+      let errorNota = null;
+      for (const n of notas) {
+        const r = await db.rpc('registrar_nota_proveedor', { p: {
+          proveedor: f.proveedor, fecha: fechaIn.value || hoyISO(), tipo: 'credito', monto: n.descuento,
+          motivo: `Descuento por pronto pago ${nombreDescuento(d)} · pago Nº ${data}`,
+          recepcion_id: n.recepcion_id,
+        } });
+        if (r.error) { errorNota = r.error; break; }
+      }
       if (errorNota) {
         toast(`El pago Nº ${data} se guardó, pero el descuento de ${money(descuento)} no: cargalo con "Nota de crédito / débito". (${mensaje(errorNota, 'No se guardó la nota')})`, 'error');
         cargar();
         return;
       }
-      toast(`Pago Nº ${data} de ${money(valor)} y descuento de ${money(descuento)} guardados`);
-    } else toast(`Pago Nº ${data} de ${money(valor)} a ${f.nombre} guardado`);
+      toast(listo(valor));
+    } else toast(listo(valor));
     cargar();
   });
 
   openModal({
     title: `Pago a ${f.nombre}`,
     body: h('div', {},
-      h('div', { class: 'field' }, h('label', { class: 'label' }, 'Cuánto pagaste ($)'), monto),
-      h('div', { class: 'grid2' },
-        h('div', { class: 'field' }, h('label', { class: 'label' }, 'Cómo pagaste'), medio),
-        h('div', { class: 'field' }, h('label', { class: 'label' }, 'Fecha'), fechaIn)),
-      campoCheque,
-      h('div', { class: 'field' }, h('label', { class: 'label' }, 'Nota'), nota),
-      descuentos.length ? h('div', { class: 'field', id: 'cc-pago-descuento' }, h('label', { class: 'label' }, 'Descuento por pronto pago'), elegirDesc, textoDesc) : null,
       remitos.length
         ? h('div', { class: 'field' },
             h('label', { class: 'check' }, aCuenta, h('span', {}, h('b', {}, 'Pago a cuenta'), ' · no se aplica a ninguna factura, queda a favor')),
             cajaRemitos)
         : h('p', { class: 'hint' }, 'No hay remitos sin pagar: el pago queda a cuenta y baja el saldo igual.'),
+      descuentos.length ? h('div', { class: 'field', id: 'cc-pago-descuento' },
+        descuentos.length === 1
+          ? h('label', { class: 'check cc-big' }, aplicarDesc, h('span', {}, h('b', {}, `Aplicar descuento ${nombreCorto(descuentos[0])}`), descuentos[0].nombre ? ` · ${descuentos[0].nombre}` : ''))
+          : [h('label', { class: 'label' }, 'Descuento'), elegirDesc],
+        textoDesc) : null,
+      h('div', { class: 'field' }, h('label', { class: 'label' }, 'Total a pagar ($)'), monto),
+      h('div', { class: 'grid2' },
+        h('div', { class: 'field' }, h('label', { class: 'label' }, 'Cómo pagaste'), medio),
+        h('div', { class: 'field' }, h('label', { class: 'label' }, 'Fecha'), fechaIn)),
+      campoCheque,
+      h('div', { class: 'field' }, h('label', { class: 'label' }, 'Nota'), nota),
       resumen),
-    foot: [h('button', { class: 'btn', onclick: closeModal }, 'Cancelar'), h('button', { class: 'btn btn-green', onclick: guardar }, icon('save'), 'Guardar pago')],
+    foot: [h('button', { class: 'btn', onclick: closeModal }, 'Cancelar'), confirmar],
   });
+  // Enter confirma (menos en botones y listas, que ya hacen lo suyo con Enter)
+  resumen.parentElement.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('input:not([type=checkbox])')) { e.preventDefault(); guardar(); } });
   monto.focus();   // ya está en pantalla: con un setTimeout el foco volvía acá si se pasaba rápido a otro campo
 }
 
@@ -814,7 +869,8 @@ const marcarCheque = unaVez(async (c, estadoNuevo) => {
 
 /* ── Descuentos por pronto pago del proveedor (docs/gestion-v23.sql: proveedores.descuentos) ── */
 const pctTexto = pct => `${String(Number(pct)).replace('.', ',')}%`;
-const nombreDescuento = d => (d.nombre ? `${pctTexto(d.pct)} · ${d.nombre}` : pctTexto(d.pct));
+const nombreCorto = d => (d.pcts ? d.pcts.map(x => String(x).replace('.', ',')).join('+') : pctTexto(d.pct));   // "10+4" o "5%"
+const nombreDescuento = d => (d.nombre ? `${nombreCorto(d)} · ${d.nombre}` : nombreCorto(d));
 const textoDescuentos = p => {
   const l = descuentosDe(p);
   return l.length ? `Descuentos por pronto pago: ${l.map(nombreDescuento).join(' / ')}` : 'Sin descuentos por pronto pago';
@@ -825,7 +881,7 @@ function editarDescuento(f) {
   const filas = h('div', { id: 'cc-desc-filas' });
   const agregar = (d = { nombre: '', pct: '' }) => {
     const nombre = h('input', { class: 'input', value: d.nombre, placeholder: 'Ej: pagando a 7 días', 'aria-label': 'Condición del descuento', maxlength: 80 });
-    const pct = h('input', { class: 'input num', inputmode: 'decimal', value: d.pct === '' ? '' : String(d.pct).replace('.', ','), placeholder: 'Ej: 5', 'aria-label': 'Descuento en %' });
+    const pct = h('input', { class: 'input num', inputmode: 'decimal', value: d.pcts ? d.pcts.join('+').replace(/\./g, ',') : d.pct === '' ? '' : String(d.pct).replace('.', ','), placeholder: 'Ej: 5 o 10+4', 'aria-label': 'Descuento en %' });
     const fila = h('div', { class: 'grid2 cc-desc-fila' },
       h('div', { class: 'field' }, h('label', { class: 'label' }, 'Condición'), nombre),
       h('div', { class: 'field' }, h('label', { class: 'label' }, 'Descuento (%)'),
@@ -849,7 +905,7 @@ function editarDescuento(f) {
   openModal({
     title: `Descuentos por pronto pago de ${f.nombre}`,
     body: h('div', {},
-      h('p', { class: 'hint cc-hint' }, 'Cargá todos los descuentos que te da este proveedor. Al registrar un pago elegís cuál corresponde y se carga solo como nota de crédito. Para quitar uno, tocá el tachito.'),
+      h('p', { class: 'hint cc-hint' }, 'Cargá todos los descuentos que te da este proveedor. Si son varios seguidos, escribilos con + (por ejemplo 10+4). Al registrar un pago elegís cuál corresponde y se carga solo como nota de crédito. Para quitar uno, tocá el tachito.'),
       filas,
       h('button', { class: 'btn btn-sm', type: 'button', id: 'cc-desc-agregar', onclick: () => agregar().focus() }, icon('add'), 'Agregar otro descuento')),
     foot: [h('button', { class: 'btn', onclick: closeModal }, 'Cancelar'), h('button', { class: 'btn btn-primary', onclick: guardar }, icon('save'), 'Guardar')],

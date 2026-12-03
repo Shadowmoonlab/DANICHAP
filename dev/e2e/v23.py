@@ -183,10 +183,10 @@ def cheques(page):
     compra(page, PROV, f"{MARCA}-CH", "2026-11-20", 50000)
     abrir_cuenta(page, PROV, PROV_NOMBRE)
     pagar(page, "30.000", "cheque", CH1, "Banco Ficticio", "tercero", "2026-12-15")
-    page.click("#modal-foot button:has-text('Guardar pago')")
+    page.click("#cc-pago-confirmar")
     ver_toast(page, "Pago Nº")
     pagar(page, "20.000", "echeq", CH2, "Banco Prueba", "propio", "2026-12-10")
-    page.click("#modal-foot button:has-text('Guardar pago')")
+    page.click("#cc-pago-confirmar")
     ver_toast(page, "Pago Nº")
     assert saldo(page) == 0, f"saldo después de los cheques: {saldo(page)}"
     page.click("#cc-detalle .cc-volver")
@@ -359,9 +359,9 @@ def descuento(page):
     pagar(page, "95.000")
     expect(page.locator("#cc-pago-desc option")).to_have_count(3)
     page.select_option("#cc-pago-desc", label="5% · pagando a 7 días")
-    expect(page.locator("#cc-pago-desc-texto")).to_contain_text("nota de crédito de $ 5.000")
-    page.click("#modal-foot button:has-text('Guardar pago')")
-    ver_toast(page, "descuento de $ 5.000 guardados")
+    expect(page.locator("#cc-pago-desc-texto")).to_contain_text("Te descuentan $ 5.000")
+    page.click("#cc-pago-confirmar")
+    ver_toast(page, "Listo: se canceló 1 boleta")
     assert saldo(page) == 0, f"con el descuento queda saldada: {saldo(page)}"
     nota = page.evaluate("async r => (await _supabase.from('notas_proveedor').select('monto, motivo, recepcion_id').eq('recepcion_id', r).eq('anulado', false)).data", rid)
     assert len(nota) == 1 and float(nota[0]["monto"]) == 5000 and "pagando a 7 días" in nota[0]["motivo"], nota
@@ -375,10 +375,11 @@ def descuento(page):
     rid2 = compra(page, PROV, f"{MARCA}-ACTA", "2026-11-29", 8000)
     abrir_cuenta(page, PROV, PROV_NOMBRE)
     pagar(page, "3.000")
+    page.select_option("#cc-pago-desc", "")   # el descuento viene puesto: acá no corresponde
     page.check("#cc-pago-a-cuenta")
     expect(page.locator("#modal-body .cc-reparto")).to_be_hidden()
     expect(page.locator("#modal-body .cc-reparto-res")).to_contain_text("Pago a cuenta")
-    page.click("#modal-foot button:has-text('Guardar pago')")
+    page.click("#cc-pago-confirmar")
     ver_toast(page, "Pago Nº")
     assert saldo(page) == 5000, f"el pago a cuenta baja el saldo: {saldo(page)}"
     apl = page.evaluate("async r => (await _supabase.from('pagos_aplicaciones').select('id').eq('recepcion_id', r)).data", rid2)

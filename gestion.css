@@ -539,6 +539,12 @@ body { font-size: 16px; }
 .cc-aplica { color: var(--green); white-space: nowrap; }
 .cc-reparto-res { font-weight: 700; color: var(--navy-2); margin-top: 8px; min-height: 1.4em; }
 .cc-hint { margin: 0 0 6px; }
+.cc-reparto-cab { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.cc-remito { cursor: pointer; padding: 12px 0; align-items: center; gap: 10px; }
+.cc-remito input[type=checkbox], .cc-big input[type=checkbox] { width: 24px; height: 24px; }
+.cc-big { font-size: 16px; }
+.cc-resumen-fijo { position: sticky; bottom: -1px; background: #fff; border-top: 2px solid var(--line); padding: 10px 0 4px; margin-top: 12px; z-index: 1; }
+.cc-pagas { font-size: 24px; color: var(--green); }
 .chip-pago_proveedor { background: #fdecec; color: var(--red); }
 @media (max-width: 640px) {
   .cc-acciones .btn { flex: 1 1 100%; }
