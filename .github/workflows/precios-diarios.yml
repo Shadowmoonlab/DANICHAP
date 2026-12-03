@@ -35,7 +35,8 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     outputs:
-      lista: ${{ steps.plan.outputs.lista }}
+      livianos: ${{ steps.plan.outputs.livianos }}
+      pesados: ${{ steps.plan.outputs.pesados }}
       limite: ${{ steps.plan.outputs.limite }}   # fin de la corrida entera (ms): ningún robot ni resumen pasa de ahí
     steps:
       - uses: actions/checkout@v5
@@ -48,17 +49,17 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
 
   # Un trabajo por distribuidor: el robot de precios y, después (misma cuenta: nunca dos sesiones a la vez), su resumen
-  # de cuenta corriente si le toca hoy. Todos en paralelo, sin esperar a los demás.
+  # de cuenta corriente si le toca hoy. Los livianos, todos en paralelo, sin esperar a los demás.
   scrape:
     needs: plan
-    if: needs.plan.outputs.lista != '[]'
+    if: needs.plan.outputs.livianos != '[]'
     name: ${{ matrix.d.slug }}
     runs-on: ubuntu-latest   # Plan B si un sitio bloquea IPs de fuera de Argentina: runs-on: self-hosted (PC del local)
     timeout-minutes: 11   # solo respaldo: los topes reales los ponen los robots (ROBOT_TIEMPO_MAX_S y CORRIDA_LIMITE)
     strategy:
       fail-fast: false     # si un distribuidor falla, los demás siguen
       matrix:
-        d: ${{ fromJSON(needs.plan.outputs.lista) }}
+        d: ${{ fromJSON(needs.plan.outputs.livianos) }}
     steps:
       - name: Anotar inicio del trabajo
         run: echo "INICIO_TRABAJO=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
@@ -109,6 +110,97 @@ jobs:
           RIDA_PASSWORD: ${{ secrets.RIDA_PASSWORD }}
           ROBOT_TIEMPO_MAX_S: ${{ matrix.d.resumen && '180' || '240' }}
           CORRIDA_LIMITE: ${{ needs.plan.outputs.limite }}
+
+      # Si el robot se cayó, lo cortó el tiempo o GitHub lo canceló sin que llegara a registrarlo: queda ok=false con el motivo
+      - name: Registrar falla
+        if: ${{ (failure() || cancelled()) && matrix.d.robot }}
+        timeout-minutes: 1
+        run: node scrapers/cerrar-corrida.mjs ${{ matrix.d.slug }}
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+
+      # Resumen de cuenta corriente (lo que el proveedor dice que le debés → resumenes_proveedor), una vez por día, después
+      # del robot de precios de la misma cuenta. Si falla, los precios ya se cargaron y el trabajo no queda en rojo.
+      - name: Resumen de cuenta ${{ matrix.d.slug }}
+        if: ${{ !cancelled() && matrix.d.resumen }}
+        continue-on-error: true
+        timeout-minutes: 3
+        run: node scrapers/${{ matrix.d.resumen }}.mjs
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          CROMOSOL_USER: ${{ secrets.CROMOSOL_USER }}
+          CROMOSOL_PASSWORD: ${{ secrets.CROMOSOL_PASSWORD }}
+          DISTRISUPER_USER: ${{ secrets.DISTRISUPER_USER }}
+          DISTRISUPER_PASSWORD: ${{ secrets.DISTRISUPER_PASSWORD }}
+          RIDA_USER: ${{ secrets.RIDA_USER }}
+          RIDA_PASSWORD: ${{ secrets.RIDA_PASSWORD }}
+          ROBOT_TIEMPO_MAX_S: '90'   # propio: si el guardado del robot se estiró, el resumen igual tiene su minuto y medio
+
+  # Catálogos grandes (pesado: true en scrapers/distribuidores.mjs): de a uno, cuando terminaron los livianos.
+  # Todos guardando a la vez saturaban la base del plan gratis (03/12: se cortaban guardando).
+  scrape-pesados:
+    needs: [plan, scrape]
+    # Corre aunque falle algún liviano. Sin CORRIDA_LIMITE (el del plan ya habría pasado): cada robot usa su propio tope
+    if: ${{ !cancelled() && needs.plan.outputs.pesados != '[]' }}
+    name: ${{ matrix.d.slug }}
+    runs-on: ubuntu-latest   # Plan B si un sitio bloquea IPs de fuera de Argentina: runs-on: self-hosted (PC del local)
+    timeout-minutes: 11   # solo respaldo: los topes reales los ponen los robots (ROBOT_TIEMPO_MAX_S y CORRIDA_LIMITE)
+    strategy:
+      fail-fast: false     # si un distribuidor falla, los demás siguen
+      max-parallel: 1      # de a uno
+      matrix:
+        d: ${{ fromJSON(needs.plan.outputs.pesados) }}
+    steps:
+      - name: Anotar inicio del trabajo
+        run: echo "INICIO_TRABAJO=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v5
+
+      # Sin npm install: los robots solo usan Node y la planilla de vendor/ (arranca en segundos)
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      # Tope de LECTURA del robot: 4 min (3 si después va su resumen) y nunca más allá del fin de la corrida (4 min 45 s desde
+      # el plan). Un guardado que ya empezó no se corta ahí: tiene 2 min 30 s más. Si no llega, deja ok=false con el motivo.
+      - name: Robot ${{ matrix.d.slug }}
+        if: matrix.d.robot
+        timeout-minutes: 7
+        run: node scrapers/${{ matrix.d.archivo }}.mjs
+        # Cada secret por nombre (pasarlos todos juntos GitHub lo marca como posible robo de claves).
+        # Distribuidor nuevo con login = sumar acá sus dos líneas.
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          DM_EMAIL: ${{ secrets.DM_EMAIL }}
+          DM_PASSWORD: ${{ secrets.DM_PASSWORD }}
+          DM_COOKIE_ID: ${{ secrets.DM_COOKIE_ID }}
+          PR_USER: ${{ secrets.PR_USER }}
+          PR_PASSWORD: ${{ secrets.PR_PASSWORD }}
+          GOICOECHEA_USER: ${{ secrets.GOICOECHEA_USER }}
+          GOICOECHEA_PASSWORD: ${{ secrets.GOICOECHEA_PASSWORD }}
+          DISTRISUPER_USER: ${{ secrets.DISTRISUPER_USER }}
+          DISTRISUPER_PASSWORD: ${{ secrets.DISTRISUPER_PASSWORD }}
+          OTERO_USER: ${{ secrets.OTERO_USER }}
+          OTERO_PASSWORD: ${{ secrets.OTERO_PASSWORD }}
+          FAL_USER: ${{ secrets.FAL_USER }}
+          FAL_PASSWORD: ${{ secrets.FAL_PASSWORD }}
+          FAL_LISTA_URL: ${{ secrets.FAL_LISTA_URL }}
+          DELVISO_USER: ${{ secrets.DELVISO_USER }}
+          DELVISO_PASSWORD: ${{ secrets.DELVISO_PASSWORD }}
+          DISTRIFERR_USER: ${{ secrets.DISTRIFERR_USER }}
+          DISTRIFERR_PASSWORD: ${{ secrets.DISTRIFERR_PASSWORD }}
+          CROMOSOL_USER: ${{ secrets.CROMOSOL_USER }}
+          CROMOSOL_PASSWORD: ${{ secrets.CROMOSOL_PASSWORD }}
+          PRIMERAALT_USER: ${{ secrets.PRIMERAALT_USER }}
+          PRIMERAALT_PASSWORD: ${{ secrets.PRIMERAALT_PASSWORD }}
+          LIDERCAR_USER: ${{ secrets.LIDERCAR_USER }}
+          LIDERCAR_PASSWORD: ${{ secrets.LIDERCAR_PASSWORD }}
+          RIDA_USER: ${{ secrets.RIDA_USER }}
+          RIDA_PASSWORD: ${{ secrets.RIDA_PASSWORD }}
+          ROBOT_TIEMPO_MAX_S: ${{ matrix.d.resumen && '180' || '240' }}
 
       # Si el robot se cayó, lo cortó el tiempo o GitHub lo canceló sin que llegara a registrarlo: queda ok=false con el motivo
       - name: Registrar falla

@@ -97,8 +97,10 @@ for (const d of conResumen) {
 }
 
 const lista = JSON.stringify(trabajos);
+const pesados = new Set(DISTRIBUIDORES.filter(d => d.pesado).map(d => d.slug));   // 2ª etapa del workflow: de a uno
 console.log(`Corrida ${modo}. Robots a correr: ${activos.map(d => d.slug).join(', ') || 'ninguno (todos al día)'}`
   + `. Resúmenes: ${trabajos.filter(t => t.resumen).map(t => t.resumen).join(', ') || 'ninguno'}`);
 // Fin de la corrida entera (CORRIDA_LIMITE de cada robot y resumen): 4 min 45 s desde ahora, para que todo termine en 5 min
 const limite = Date.now() + LIMITE_CORRIDA_S * 1000;
-if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `lista=${lista}\nlimite=${limite}\n`);
+if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `lista=${lista}\nlivianos=${JSON.stringify(trabajos.filter(t => !pesados.has(t.slug)))}\n`
+  + `pesados=${JSON.stringify(trabajos.filter(t => pesados.has(t.slug)))}\nlimite=${limite}\n`);
