@@ -526,7 +526,7 @@ body { font-size: 16px; }
 .cc-cab-top h3 { margin: 0; font: 900 24px 'Space Grotesk', sans-serif; text-transform: uppercase; color: var(--navy); overflow-wrap: anywhere; }
 .cc-cab-saldo { text-align: right; }
 .cc-saldo-grande { display: block; font: 900 34px 'Space Grotesk', sans-serif; color: var(--navy); }
-.cc-plazo { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 15px; }
+.cc-plazo, .cc-descuentos, .cc-desc-pct { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 15px; }
 .cc-acciones { display: flex; gap: 8px; flex-wrap: wrap; }
 .cc-tbl td { font-size: 15px; vertical-align: top; }
 .cc-mov-info { display: flex; gap: 8px; flex-wrap: wrap; font-size: 13px; margin-top: 3px; }
@@ -565,5 +565,12 @@ body { font-size: 16px; }
 .cc-sc-pagado { display: block; font-size: 13px; }
 .cc-sc-sub { margin-top: 8px !important; color: var(--navy-2); }
 #cc-sc-todas { justify-self: start; margin-top: 4px; }
+/* Pedido del 02/12: aviso de vencimientos, cuentas de Distrisuper, cheques y filtros de Recepción */
+.g-aviso-venc { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 600; }
+.g-aviso-venc > span:not(.ms) { flex: 1 1 220px; }
+.cc-cuenta { border-top: 1px solid var(--line-2); padding-top: 6px; }
+.cc-cuenta-total { font-size: 15px; }
+.recep-filtros { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; margin: 0 0 10px; }
+.recep-filtros .field { margin: 0; flex: 1 1 160px; }
 .cc-plazo-sugerido { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; background: var(--amber-soft); color: #78350f; border-radius: 10px; padding: 4px 6px 4px 10px; font-weight: 600; }
 @media (max-width: 640px) { #cc-sc-todas { justify-self: stretch; } .cc-sc-fila .btn { flex: 1 1 100%; } }

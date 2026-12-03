@@ -132,7 +132,7 @@ test('el día se cuenta en hora argentina', () => {
 });
 
 // ── Gemini (plan gratuito de Google AI Studio) ────────────────────────────
-import { leerFacturaGemini, MODELO_GEMINI, MODELO_GEMINI_RESPALDO } from '../supabase/functions/_shared/leer-factura.js';
+import { leerFacturaGemini, MODELO_GEMINI, MODELO_GEMINI_RESPALDO, ESQUEMA_RESUMEN, normalizarResumen } from '../supabase/functions/_shared/leer-factura.js';
 
 const respGemini = (datos, extra = {}) => ({ ok: true, status: 200, json: async () => ({
   modelVersion: 'gemini-2.5-flash', usageMetadata: { promptTokenCount: 1500, candidatesTokenCount: 700 },
@@ -220,4 +220,47 @@ test('docs/leer-factura-un-archivo.ts está al día con la función (npm run arm
   const fs = await import('node:fs');
   const { armarFuncion } = await import('../dev/armar-funcion.mjs');
   assert.equal(fs.readFileSync(new URL('../docs/leer-factura-un-archivo.ts', import.meta.url), 'utf8'), armarFuncion());
+});
+
+/* ── Resumen de cuenta en PDF (tipo: 'resumen'): mismo lector, otro esquema ── */
+const RESUMEN = { proveedor_nombre: 'Proveedor de prueba', fecha: '2026-11-30', saldo: 1500,
+  comprobantes: [
+    { comprobante: 'FC A 0001-00000101', fecha: '2026-11-01', vence: '2026-11-31', total: 2000, saldo: 2000, condicion: 'PPAL' },
+    { comprobante: 'NC A 0001-00000005', fecha: '2026-11-10', vence: null, total: -500, saldo: -500, condicion: null },
+    { comprobante: 'FC A 0001-00000099', fecha: '2026-10-01', vence: null, total: 800, saldo: 0, condicion: null },
+    { comprobante: 'ilegible', fecha: null, vence: null, total: null, saldo: null, condicion: null },
+  ], advertencias: [] };
+
+test('resumen: Claude usa el esquema y las instrucciones del resumen y normaliza los comprobantes', async () => {
+  const c = clienteFalso(ok(RESUMEN));
+  const r = await leerFactura(c, { archivo: B64, media_type: 'application/pdf', tipo: 'resumen' });
+  const p = c.llamadas[0];
+  assert.equal(p.output_config.format.schema, ESQUEMA_RESUMEN);
+  assert.match(p.system, /resúmenes de cuenta/);
+  assert.match(p.messages[0].content[1].text, /resumen de cuenta/);
+  assert.equal(r.datos.saldo, 1500);
+  // sin saldo o con saldo cero se descartan; el total va en positivo
+  assert.deepEqual(r.datos.comprobantes.map(x => x.comprobante), ['FC A 0001-00000101', 'NC A 0001-00000005']);
+  assert.equal(r.datos.comprobantes[0].condicion, 'PPAL');
+  assert.equal(r.datos.comprobantes[1].total, 500);
+  assert.deepEqual(r.datos.advertencias, []);
+});
+
+test('resumen: avisa si la suma de los pendientes no da el saldo; sin saldo legible queda en null', () => {
+  const d = normalizarResumen({ ...RESUMEN, saldo: 9999 });
+  assert.match(d.advertencias[0], /no coincide con el saldo/);
+  assert.equal(normalizarResumen({ comprobantes: 'x' }).saldo, null);
+  assert.deepEqual(normalizarResumen({}).comprobantes, []);
+});
+
+test('resumen: Gemini manda el esquema del resumen; sin tipo sigue leyendo comprobantes', async () => {
+  const f = fetchFalso(respGemini(RESUMEN));
+  const r = await leerFacturaGemini('K', { archivo: B64, media_type: 'application/pdf', tipo: 'resumen' }, { fetchFn: f });
+  const body = JSON.parse(f.llamadas[0].init.body);
+  assert.match(body.systemInstruction.parts[0].text, /resúmenes de cuenta/);
+  assert.match(body.contents[0].parts[1].text, /"comprobantes"/);
+  assert.equal(r.datos.comprobantes.length, 2);
+  const c = clienteFalso(ok(DATOS));
+  await leerFactura(c, { archivo: B64, media_type: 'application/pdf', tipo: 'otra cosa' });
+  assert.equal(c.llamadas[0].output_config.format.schema.required.includes('renglones'), true);
 });

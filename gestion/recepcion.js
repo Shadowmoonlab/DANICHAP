@@ -3,10 +3,10 @@
 // comprobante, cruzar con lo pedido (precio y cantidad) y no tocar nada sin una confirmación explícita.
 import {
   $, h, icon, vacio, db, toast, money, fechaCorta, estado, nombreProveedor, precioVenta, debounce,
-  buscarStock, confirmar, registrarVista, actualizarBadgeRepo, hoyISO, unaVez, aPesos, proveedor,
-} from './core.js?v=50';
-import { normalizar, numeroAR } from './texto.js?v=50';
-import { precioDeFactura, totalFactura, estadoDelTotal, difiereDelLeido, leerPercepciones, pisaCosto, renglonIncompleto } from './recepcion-calc.js?v=50';
+  buscarStock, confirmar, registrarVista, actualizarBadgeRepo, hoyISO, unaVez, aPesos, proveedor, errorAmigable,
+} from './core.js?v=52';
+import { normalizar, numeroAR } from './texto.js?v=52';
+import { precioDeFactura, totalFactura, estadoDelTotal, difiereDelLeido, leerPercepciones, pisaCosto, renglonIncompleto } from './recepcion-calc.js?v=52';
 
 const CATEGORIAS = [
   ['mecanica', 'Mecánica'], ['iluminacion', 'Iluminación'], ['faros', 'Faros'], ['opticas', 'Ópticas'],
@@ -534,21 +534,70 @@ async function cargarLista() {
       h('button', { class: 'btn btn-lg', onclick: () => abrirEditor({ proveedor: '', origen: 'manual', filas: [filaVacia()] }) },
         icon('edit_note'), 'Cargar a mano'))));
   if (sessionStorage.getItem('danichap-recepcion-prov') !== null) pasoArchivo();
+  pintarFiltros();
+  await pintarCargas();
+}
 
-  const { data, error } = await db.from('recepciones')
+/* ── Buscar una carga vieja para corregirla: por proveedor, número y fechas ── */
+// Antes era "las últimas 30 por cuándo se cargaron": cargar de golpe las facturas del resumen de un proveedor (Cuentas
+// corrientes → Cargar todas) empujaba fuera de la lista una factura recién cargada a mano (la de DM del 01/12).
+const LIMITE_CARGAS = 100;
+const filtroCargas = { proveedor: '', nro: '', desde: '', hasta: '' };
+
+function pintarFiltros() {
+  const caja = $('recepcion-filtros');
+  if (!caja) return;
+  const f = filtroCargas;
+  const recargar = debounce(() => pintarCargas(), 300);
+  const prov = h('select', { class: 'select', 'aria-label': 'Filtrar por proveedor', id: 'recep-f-prov',
+    onchange: e => { f.proveedor = e.target.value; pintarCargas(); } },
+    h('option', { value: '' }, 'Todos los proveedores'),
+    ...estado.proveedores.map(p => h('option', { value: p.slug, selected: p.slug === f.proveedor ? true : null }, p.nombre)),
+    h('option', { value: '-', selected: f.proveedor === '-' ? true : null }, 'Sin proveedor'));
+  const nro = h('input', { class: 'input', value: f.nro, placeholder: 'Ej: 1234', 'aria-label': 'Buscar por número de comprobante', id: 'recep-f-nro',
+    oninput: e => { f.nro = e.target.value.trim(); recargar(); } });
+  const fecha = (k, etiqueta) => h('input', { class: 'input', type: 'date', value: f[k], 'aria-label': etiqueta, id: `recep-f-${k}`,
+    onchange: e => { f[k] = e.target.value; pintarCargas(); } });
+  const campo = (etiqueta, el) => h('div', { class: 'field' }, h('label', { class: 'label' }, etiqueta), el);
+  caja.replaceChildren(h('div', { class: 'recep-filtros', role: 'search', 'aria-label': 'Buscar cargas' },
+    campo('Proveedor', prov), campo('Nº de comprobante', nro), campo('Desde', fecha('desde', 'Fecha desde')), campo('Hasta', fecha('hasta', 'Fecha hasta')),
+    h('button', { class: 'btn', id: 'recep-f-limpiar', onclick: () => { Object.assign(f, { proveedor: '', nro: '', desde: '', hasta: '' }); pintarFiltros(); pintarCargas(); } },
+      icon('filter_alt_off'), 'Limpiar')));
+}
+
+let pedidoCargas = 0;   // si se escribe rápido, solo se pinta la respuesta del último filtro
+async function pintarCargas() {
+  const f = filtroCargas, mio = ++pedidoCargas;
+  // Por fecha de la factura (la más nueva arriba); a igual fecha, la última cargada
+  let q = db.from('recepciones')
     .select('id, proveedor, nro_comprobante, fecha, total, origen, created_at, recepcion_items(count)')
-    .order('created_at', { ascending: false }).limit(30);
+    .order('fecha', { ascending: false, nullsFirst: false }).order('created_at', { ascending: false }).limit(LIMITE_CARGAS);
+  if (f.proveedor) q = f.proveedor === '-' ? q.is('proveedor', null) : q.eq('proveedor', f.proveedor);
+  if (f.nro) q = q.ilike('nro_comprobante', `%${f.nro.replace(/[\\%_]/g, m => '\\' + m)}%`);   // lo escrito tal cual, sin comodines
+  if (f.desde) q = q.gte('fecha', f.desde);
+  if (f.hasta) q = q.lte('fecha', f.hasta);
+  const { data, error } = await q;
+  if (mio !== pedidoCargas) return;
   const body = $('recepcion-body');
-  if (error) { body.replaceChildren(h('tr', {}, h('td', { colspan: 7 }, error.message))); return; }
-  if (!data.length) { body.replaceChildren(h('tr', {}, h('td', { colspan: 7 }, vacio('inventory_2', 'Todavía no cargaste mercadería.')))); return; }
-  body.replaceChildren(...data.map(r => h('tr', {},
+  const filtrando = Boolean(f.proveedor || f.nro || f.desde || f.hasta);
+  if (error) { body.replaceChildren(h('tr', {}, h('td', { colspan: 7 }, errorAmigable(error, 'No se pudieron traer las cargas')))); return; }
+  if (!data.length) {
+    body.replaceChildren(h('tr', {}, h('td', { colspan: 7 }, vacio('inventory_2', filtrando ? 'No hay cargas con ese filtro.' : 'Todavía no cargaste mercadería.'))));
+    return;
+  }
+  const filas = data.map(r => h('tr', {},
     h('td', {}, fechaCorta(r.fecha || r.created_at)),
     h('td', {}, r.proveedor ? nombreProveedor(r.proveedor) : h('span', { class: 'muted' }, 'Sin proveedor')),
     h('td', { class: 'muted' }, r.nro_comprobante || '—'),
     h('td', { class: 'right num' }, r.recepcion_items?.[0]?.count ?? 0),
     h('td', { class: 'right num' }, r.total != null ? money(r.total) : '—'),
     h('td', {}, h('span', { class: 'chip' + (r.origen === 'ia' ? '' : ' chip-gray') }, r.origen === 'ia' ? 'leída con IA' : 'a mano')),
-    h('td', { class: 'right' }, h('button', { class: 'btn btn-sm', onclick: () => corregirRecepcion(r) }, icon('edit'), 'Corregir')))));
+    h('td', { class: 'right' }, h('button', { class: 'btn btn-sm', onclick: () => corregirRecepcion(r) }, icon('edit'), 'Corregir'))));
+  if (data.length === LIMITE_CARGAS) {
+    filas.push(h('tr', {}, h('td', { colspan: 7, class: 'muted', id: 'recep-mas' },
+      `Se muestran las ${LIMITE_CARGAS} más nuevas. Para encontrar una más vieja, elegí el proveedor, el número o las fechas.`)));
+  }
+  body.replaceChildren(...filas);
 }
 
 /* ── Corregir / anular una carga hecha mal ──────────────────────────── */

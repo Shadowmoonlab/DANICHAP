@@ -1,16 +1,16 @@
 // gestion/main.js — Entrada del panel: acceso solo admin, pestañas, atajos de teclado e inicio de módulos.
 import {
   $, closeModal, modalAbierto, mostrarVista, vistaActual, cargarConfig, cargarProveedores, actualizarBadgeRepo,
-} from './core.js?v=50';
-import { iniciarMostrador, limpiarBusqueda } from './mostrador.js?v=50';
-import { iniciarReposicion } from './reposicion.js?v=50';
-import { iniciarRecepcion } from './recepcion.js?v=50';
-import { iniciarVentas } from './ventas.js?v=50';
-import { iniciarLibro } from './libro.js?v=50';
-import { iniciarClientes, cargarClientes } from './clientes.js?v=50';
-import { iniciarProveedores } from './proveedores.js?v=50';
-import { iniciarCuentas } from './cuentas.js?v=50';
-import { iniciarAjustes } from './ajustes.js?v=50';
+} from './core.js?v=52';
+import { iniciarMostrador, limpiarBusqueda } from './mostrador.js?v=52';
+import { iniciarReposicion } from './reposicion.js?v=52';
+import { iniciarRecepcion } from './recepcion.js?v=52';
+import { iniciarVentas } from './ventas.js?v=52';
+import { iniciarLibro } from './libro.js?v=52';
+import { iniciarClientes, cargarClientes } from './clientes.js?v=52';
+import { iniciarProveedores } from './proveedores.js?v=52';
+import { iniciarCuentas, avisarVencimientos } from './cuentas.js?v=52';
+import { iniciarAjustes } from './ajustes.js?v=52';
 
 const VISTAS = ['mostrador', 'reposicion', 'recepcion', 'ventas', 'libro', 'clientes', 'proveedores', 'cuentas', 'ajustes'];
 
@@ -55,6 +55,7 @@ async function iniciar() {
   atajos();
   cargarClientes();
   actualizarBadgeRepo();
+  avisarVencimientos().catch(e => console.warn('[gestion] aviso de vencimientos:', e));   // facturas de proveedores vencidas o que vencen esta semana (docs/gestion-v23.sql)
 
   let inicial = 'mostrador';
   try { const v = localStorage.getItem('danichap-vista'); if (VISTAS.includes(v)) inicial = v; } catch { /* modo privado */ }

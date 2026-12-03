@@ -214,3 +214,117 @@ export const compraDesdeResumen = (d, proveedor, hoy) => compraPorTotal({ provee
 /** Nota de crédito del resumen → lo que se le pasa a registrar_nota_proveedor (el número queda en el motivo). */
 export const notaDesdeResumen = (d, proveedor, hoy) => ({ proveedor, fecha: d.fecha || hoy, tipo: 'credito', monto: importeDoc(d),
   motivo: `${numeroDoc(d) || 'Nota de crédito'} · del resumen del proveedor`, recepcion_id: null });
+
+/* ── Pedido de Daniel del 02/12 (docs/gestion-v23.sql) ── */
+const NOMBRES_CUENTA = { PPAL: 'Cuenta principal', DS: 'Cuenta DS' };
+
+/**
+ * Comprobantes separados por cuenta (Distrisuper tiene dos: condicion 'PPAL' y 'DS'). Si todos son de la misma cuenta
+ * (o el proveedor no las separa) devuelve null y se muestra la lista de siempre.
+ * @param {object[]} docs  comprobantes del resumen
+ * @param {(d: object) => number} importe  qué se suma en el subtotal (por defecto el saldo)
+ * @returns {null | {cuenta: string|null, nombre: string, docs: object[], subtotal: number}[]}  la principal primero
+ */
+export function porCuenta(docs, importe = d => n(d.saldo)) {
+  const lista = Array.isArray(docs) ? docs : [];
+  const clave = d => (d?.condicion ? String(d.condicion).trim().toUpperCase() : null);
+  const cuentas = [...new Set(lista.map(clave))];
+  if (cuentas.length < 2) return null;
+  const orden = c => (c === 'PPAL' ? 0 : c == null ? 2 : 1);
+  return cuentas.sort((a, b) => orden(a) - orden(b) || String(a).localeCompare(String(b))).map(c => {
+    const suyos = lista.filter(d => clave(d) === c);
+    return { cuenta: c, nombre: c == null ? 'Sin cuenta' : NOMBRES_CUENTA[c] || `Cuenta ${c}`, docs: suyos,
+      subtotal: pesos(suyos.reduce((s, d) => s + centavos(importe(d)), 0)) };
+  });
+}
+
+/**
+ * Sobre cuánto va el descuento: lo que el pago cancela contando el descuento (pagar 95.000 con 5% cancela 100.000),
+ * nunca más que lo pendiente de los remitos tildados (null: pago a cuenta, sin tope).
+ */
+export function baseDescuento(valor, pct, pendiente) {
+  const p = n(pct);
+  if (!(p > 0 && p < 100) || !(n(valor) > 0)) return 0;
+  const cancela = Math.round(centavos(valor) * 100 / (100 - p));
+  return pesos(pendiente == null ? cancela : Math.min(cancela, centavos(pendiente)));
+}
+
+/** Descuento por pronto pago: el % del proveedor sobre lo que se cancela, en centavos (0 si no hay % válido). */
+export function descuentoPronto(base, pct) {
+  const p = n(pct);
+  if (!(p > 0 && p < 100) || !(n(base) > 0)) return 0;
+  return pesos(Math.round(centavos(base) * p / 100));
+}
+
+/**
+ * Resumen leído de un PDF (edge function leer-factura con tipo 'resumen') → fila de resumenes_proveedor, con la misma
+ * forma que guardan los robots (detalle: [{ comprobante, fecha, vence, total, saldo, condicion }]). Sin saldo legible: null.
+ */
+export function resumenDesdeLectura(datos, proveedor) {
+  const saldo = datos?.saldo;
+  if (typeof saldo !== 'number' || !Number.isFinite(saldo)) return null;
+  const detalle = (Array.isArray(datos.comprobantes) ? datos.comprobantes : [])
+    .filter(c => c && Number.isFinite(Number(c.saldo)) && centavos(c.saldo) !== 0)
+    .map(c => ({ comprobante: c.comprobante || null, fecha: c.fecha || null, vence: c.vence || null,
+      total: c.total == null ? null : Math.abs(n(c.total)), saldo: pesos(centavos(c.saldo)), condicion: c.condicion || null }));
+  const advertencias = Array.isArray(datos.advertencias) ? [...datos.advertencias] : [];
+  // Sin detalle la comparación diría "no te falta cargar nada": que se note antes de guardar
+  if (!detalle.length && centavos(saldo) !== 0) advertencias.push('Hay saldo pero no se leyó ningún comprobante pendiente');
+  return { proveedor, saldo_segun_proveedor: pesos(centavos(saldo)), detalle,
+    datos: { origen: 'pdf', fecha_resumen: datos.fecha || null, advertencias } };
+}
+
+/**
+ * Vencimientos (cc_vencimientos de la base) separados en vencidas y las que vencen en los próximos días.
+ * @returns {{ vencidas: object[], porVencer: object[], totalVencido: number, totalPorVencer: number }}  con dias = días al vencimiento (negativo: vencida)
+ */
+export function avisoVencimientos(filas, hoy) {
+  const con = (Array.isArray(filas) ? filas : []).map(f => ({ ...f, dias: 0 - diasVencido(f.vence, hoy) || 0 }));
+  const vencidas = con.filter(f => f.dias < 0), porVencer = con.filter(f => f.dias >= 0);
+  const suma = l => pesos(l.reduce((s, f) => s + centavos(f.queda), 0));
+  return { vencidas, porVencer, totalVencido: suma(vencidas), totalPorVencer: suma(porVencer) };
+}
+
+/** Cheques entregados: los pendientes por fecha de cobro (sin fecha, al final); después los cobrados y rechazados, más nuevos primero. */
+export function ordenarCheques(cheques) {
+  const lista = Array.isArray(cheques) ? cheques : [];
+  const pend = lista.filter(c => (c.cheque_estado ?? 'pendiente') === 'pendiente' && !c.anulado)
+    .sort((a, b) => (a.cheque_fecha_cobro ? 0 : 1) - (b.cheque_fecha_cobro ? 0 : 1)
+      || String(a.cheque_fecha_cobro ?? '').localeCompare(String(b.cheque_fecha_cobro ?? '')) || a.id - b.id);
+  // Un cobrado cuyo pago después se anuló ya no es un cheque entregado; el rechazado sí se ve (su pago se anula al rechazarlo)
+  const cerrados = lista.filter(c => !pend.includes(c) && ((c.cheque_estado === 'cobrado' && !c.anulado) || c.cheque_estado === 'rechazado'))
+    .sort((a, b) => String(b.cheque_estado_fecha ?? '').localeCompare(String(a.cheque_estado_fecha ?? '')) || b.id - a.id);
+  return { pendientes: pend, cobrados: cerrados.filter(c => c.cheque_estado === 'cobrado'), rechazados: cerrados.filter(c => c.cheque_estado === 'rechazado') };
+}
+
+/* ── Precisiones de Daniel: varios descuentos por proveedor (proveedores.descuentos) y buscador ── */
+const pctValido = p => Number.isFinite(p) && p > 0 && p < 100;
+
+/** Descuentos por pronto pago guardados en el proveedor: [{ nombre, pct }], sin los renglones inválidos. */
+export function descuentosDe(p) {
+  return (Array.isArray(p?.descuentos) ? p.descuentos : [])
+    .filter(d => d && typeof d === 'object' && pctValido(Number(d.pct)))
+    .map(d => ({ nombre: String(d.nombre ?? '').trim(), pct: Number(d.pct) }));
+}
+
+/**
+ * Renglones del editor de descuentos ({ nombre, pct } como texto) → lista para guardar, o el error a mostrar.
+ * El % se escribe como en Argentina ("2,5"); un renglón sin nombre ni % se ignora.
+ */
+export function leerDescuentos(filas) {
+  const lista = [];
+  for (const f of Array.isArray(filas) ? filas : []) {
+    const nombre = String(f?.nombre ?? '').trim().slice(0, 80);
+    const txt = String(f?.pct ?? '').trim();
+    if (!nombre && !txt) continue;
+    const pct = Number(txt.replace(',', '.'));   // un % no tiene miles: "5.5" y "5,5" son cinco y medio
+    if (!txt || !pctValido(pct)) return { lista: [], error: `El descuento${nombre ? ` "${nombre}"` : ''} va en %: un número mayor a 0 y menor a 100` };
+    lista.push({ nombre, pct });
+  }
+  return { lista, error: null };
+}
+
+const sinAcentos = t => String(t ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+/** Buscador de Cuentas corrientes: el nombre (o el código) contiene lo escrito, sin mayúsculas ni acentos. */
+export const coincideProveedor = (f, q) => !String(q ?? '').trim()
+  || [f?.nombre, f?.proveedor].some(x => sinAcentos(x).includes(sinAcentos(String(q).trim())));
