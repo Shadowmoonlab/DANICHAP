@@ -5,14 +5,14 @@
 import {
   $, h, icon, vacio, db, toast, money, fechaCorta, hoyISO, openModal, closeModal, confirmar, registrarVista, unaVez,
   errorAmigable, estado, linkWhatsApp, proveedor, mostrarVista,
-} from './core.js?v=60';
-import { numeroAR } from './texto.js?v=60';
+} from './core.js?v=61';
+import { numeroAR } from './texto.js?v=61';
 import {
   repartirPago, planPago, ordenarCuentas, totalAdeudado, diasVencido, textoResumen, compararResumen, tituloMovimiento,
   sinCargar, plazoSugerido, mismoNumero, importeDoc, compraPorTotal, compraDesdeResumen, notaDesdeResumen,
-  porCuenta, descuentoPronto, baseDescuento, resumenDesdeLectura, avisoVencimientos, ordenarCheques, descuentosDe, leerDescuentos, coincideProveedor, visibleCuenta,
+  porCuenta, leerPcts, pctEfectivo, descuentoPronto, baseDescuento, resumenDesdeLectura, avisoVencimientos, ordenarCheques, descuentosDe, leerDescuentos, coincideProveedor, visibleCuenta,
   tableroDeuda, chequesPorCobrar, diferenciaResumenes,
-} from './cuentas-calc.js?v=60';
+} from './cuentas-calc.js?v=61';
 
 const MEDIOS = { efectivo: 'Efectivo', transferencia: 'Transferencia', cheque: 'Cheque', echeq: 'Echeq' };
 const TRAMOS = [['vencido_30', 'vencido 1 a 30 días', 'chip-amber'], ['vencido_60', 'vencido 31 a 60 días', 'chip-vencido'],
@@ -467,16 +467,24 @@ function registrarPago(f) {
   const esCheque = () => ['cheque', 'echeq'].includes(medio.value);
   medio.addEventListener('change', () => campoCheque.classList.toggle('hidden', !esCheque()));
   const nota = h('input', { class: 'input', placeholder: 'Opcional', 'aria-label': 'Nota del pago' });
-  // Descuentos por pronto pago del proveedor (v23): se elige cuál corresponde y se carga como nota de crédito.
-  // Arranca en "Sin descuento": no siempre se cumple la condición.
+  // Descuento al pagar: un campo donde Daniel escribe "10", "10+4" o "2,5". Viene con el del proveedor (el primero) o vacío.
   const descuentos = descuentosDe(proveedor(f.proveedor));
-  const elegirDesc = h('select', { class: 'select', id: 'cc-pago-desc', 'aria-label': 'Descuento por pronto pago' },
-    h('option', { value: '' }, 'Sin descuento'), ...descuentos.map((d, i) => h('option', { value: String(i) }, nombreDescuento(d))));
-  elegirDesc.value = descuentos.length ? '0' : '';   // el descuento viene puesto: se aplica solo (se puede sacar)
-  const aplicarDesc = h('input', { type: 'checkbox', id: 'cc-pago-desc-si', checked: true });
+  const elegirDesc = h('input', { class: 'input num', id: 'cc-pago-desc', inputmode: 'decimal', placeholder: 'Ej: 10+4', 'aria-label': 'Descuento al pagar en %',
+    value: descuentos.length ? textoPcts(descuentos[0]) : '' });
+  // Con varios descuentos cargados en el proveedor: botoncitos que completan el campo
+  const chipsDesc = descuentos.length > 1 ? h('div', { class: 'cc-reparto-cab' }, ...descuentos.map(d => h('button', { class: 'btn btn-sm', type: 'button',
+    onclick: () => { elegirDesc.value = textoPcts(d); elegirDesc.dispatchEvent(new Event('input')); } }, nombreDescuento(d)))) : null;
   const textoDesc = h('p', { class: 'hint cc-hint', id: 'cc-pago-desc-texto', 'aria-live': 'polite' });
   let descuento = 0;
-  const descElegido = () => (descuentos.length === 1 ? (aplicarDesc.checked ? descuentos[0] : null) : elegirDesc.value === '' ? null : descuentos[Number(elegirDesc.value)]);
+  // Lo escrito → { nombre, pct, pcts? }; vacío o inválido (rojo) no se aplica
+  const descElegido = () => {
+    const txt = elegirDesc.value.trim();
+    const pcts = txt ? leerPcts(txt) : null;
+    elegirDesc.classList.toggle('input-error', !!txt && !pcts);
+    if (!pcts) return null;
+    const del = descuentos.find(x => textoPcts(x) === pcts.map(v => String(v).replace('.', ',')).join('+'));
+    return pcts.length > 1 ? { nombre: del?.nombre ?? '', pct: pctEfectivo(pcts), pcts } : { nombre: del?.nombre ?? '', pct: pcts[0] };
+  };
   // Pago a cuenta: no se aplica a ninguna factura; queda a favor y baja el saldo igual
   const aCuenta = h('input', { type: 'checkbox', id: 'cc-pago-a-cuenta', 'aria-label': 'Pago a cuenta' });
   const cajaRemitos = h('div', {});
@@ -548,7 +556,7 @@ function registrarPago(f) {
     manual = false;   // al tildar o destildar el total vuelve a sumarse solo
     recalcular();
   });
-  for (const el of [elegirDesc, aplicarDesc]) el.addEventListener('change', () => { if (orden.length) manual = false; recalcular(); });
+  elegirDesc.addEventListener('input', () => { if (orden.length) manual = false; recalcular(); });
   aCuenta.addEventListener('change', () => { if (!aCuenta.checked) manual = false; recalcular(); });
   recalcular();
 
@@ -607,11 +615,8 @@ function registrarPago(f) {
             h('label', { class: 'check' }, aCuenta, h('span', {}, h('b', {}, 'Pago a cuenta'), ' · no se aplica a ninguna factura, queda a favor')),
             cajaRemitos)
         : h('p', { class: 'hint' }, 'No hay remitos sin pagar: el pago queda a cuenta y baja el saldo igual.'),
-      descuentos.length ? h('div', { class: 'field', id: 'cc-pago-descuento' },
-        descuentos.length === 1
-          ? h('label', { class: 'check cc-big' }, aplicarDesc, h('span', {}, h('b', {}, `Aplicar descuento ${nombreCorto(descuentos[0])}`), descuentos[0].nombre ? ` · ${descuentos[0].nombre}` : ''))
-          : [h('label', { class: 'label' }, 'Descuento'), elegirDesc],
-        textoDesc) : null,
+      h('div', { class: 'field', id: 'cc-pago-descuento' },
+        h('label', { class: 'label' }, 'Descuento al pagar (%)'), elegirDesc, chipsDesc, textoDesc),
       h('div', { class: 'field' }, h('label', { class: 'label' }, 'Total a pagar ($)'), monto),
       h('div', { class: 'grid2' },
         h('div', { class: 'field' }, h('label', { class: 'label' }, 'Cómo pagaste'), medio),
@@ -870,6 +875,7 @@ const marcarCheque = unaVez(async (c, estadoNuevo) => {
 /* ── Descuentos por pronto pago del proveedor (docs/gestion-v23.sql: proveedores.descuentos) ── */
 const pctTexto = pct => `${String(Number(pct)).replace('.', ',')}%`;
 const nombreCorto = d => (d.pcts ? d.pcts.map(x => String(x).replace('.', ',')).join('+') : pctTexto(d.pct));   // "10+4" o "5%"
+const textoPcts = d => (d.pcts ?? [d.pct]).map(x => String(x).replace('.', ',')).join('+');   // lo que se escribe en el campo: "10+4", "2,5"
 const nombreDescuento = d => (d.nombre ? `${nombreCorto(d)} · ${d.nombre}` : nombreCorto(d));
 const textoDescuentos = p => {
   const l = descuentosDe(p);

@@ -43,7 +43,7 @@ def main():
             pagar_abrir(page)
             cajas = page.locator("#modal-body .cc-remito input[type=checkbox]")
             assert cajas.count() == 3 and not any(cajas.nth(i).is_checked() for i in range(3)), "las boletas arrancan sin tildar"
-            assert page.locator("#cc-pago-desc-si").is_checked(), "el descuento viene puesto"
+            expect(page.locator("#cc-pago-desc")).to_have_value("10+4")   # viene el del proveedor
             # Tocar la fila entera (no solo la casilla): la de 65.000 y la de 35.000
             page.locator("#modal-body .cc-remito", has_text="E2E23-T0").click()
             page.locator("#modal-body .cc-remito", has_text="E2E23-T1").click()
@@ -62,9 +62,11 @@ def main():
             page.locator("#modal-body .cc-remito", has_text="E2E23-T0").click()
             page.locator("#modal-body .cc-remito", has_text="E2E23-T1").click()
             # Sin descuento: el total vuelve a la suma
-            page.uncheck("#cc-pago-desc-si")
+            page.fill("#cc-pago-desc", "")
             expect(res).to_contain_text("PAGÁS: $ 100.000")
-            page.check("#cc-pago-desc-si")
+            page.fill("#cc-pago-desc", "10+")   # inválido: no se aplica
+            expect(res).to_contain_text("PAGÁS: $ 100.000")
+            page.fill("#cc-pago-desc", "10+4")
             expect(res).to_contain_text("PAGÁS: $ 86.400")
             page.locator("#modal-body input[aria-label='Monto del pago']").press("Enter")   # Enter confirma
             base.ver_toast(page, "Listo: se cancelaron 2 boletas")

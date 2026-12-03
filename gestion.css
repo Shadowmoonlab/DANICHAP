@@ -539,6 +539,7 @@ body { font-size: 16px; }
 .cc-aplica { color: var(--green); white-space: nowrap; }
 .cc-reparto-res { font-weight: 700; color: var(--navy-2); margin-top: 8px; min-height: 1.4em; }
 .cc-hint { margin: 0 0 6px; }
+.input.input-error { border-color: #dc2626; background: #fef2f2; }
 .cc-reparto-cab { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
 .cc-remito { cursor: pointer; padding: 12px 0; align-items: center; gap: 10px; }
 .cc-remito input[type=checkbox], .cc-big input[type=checkbox] { width: 24px; height: 24px; }

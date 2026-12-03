@@ -4,9 +4,9 @@
 import {
   $, h, icon, vacio, db, toast, money, fechaCorta, estado, nombreProveedor, precioVenta, debounce,
   buscarStock, confirmar, registrarVista, actualizarBadgeRepo, hoyISO, unaVez, aPesos, proveedor, errorAmigable,
-} from './core.js?v=60';
-import { normalizar, numeroAR } from './texto.js?v=60';
-import { precioDeFactura, totalFactura, estadoDelTotal, difiereDelLeido, leerPercepciones, pisaCosto, renglonIncompleto, recalcularCosto } from './recepcion-calc.js?v=60';
+} from './core.js?v=61';
+import { normalizar, numeroAR } from './texto.js?v=61';
+import { precioDeFactura, totalFactura, estadoDelTotal, difiereDelLeido, leerPercepciones, pisaCosto, renglonIncompleto, recalcularCosto } from './recepcion-calc.js?v=61';
 
 const CATEGORIAS = [
   ['mecanica', 'Mecánica'], ['iluminacion', 'Iluminación'], ['faros', 'Faros'], ['opticas', 'Ópticas'],
