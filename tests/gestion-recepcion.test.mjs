@@ -2,7 +2,7 @@
 // Datos inventados (códigos y precios de prueba).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { precioDeFactura, totalFactura, estadoDelTotal, difiereDelLeido, leerPercepciones, pisaCosto, renglonIncompleto } from '../gestion/recepcion-calc.js';
+import { precioDeFactura, totalFactura, estadoDelTotal, difiereDelLeido, leerPercepciones, pisaCosto, renglonIncompleto, leerDescuento, costoConDescuento, recalcularCosto } from '../gestion/recepcion-calc.js';
 
 const ARTICULO = { precio_lista: 1000.5, precio_neto: 864.43 };
 
@@ -108,4 +108,34 @@ test('renglonIncompleto: costo vacío o $0 queda para revisar (no se confirma ni
   assert.equal(renglonIncompleto({ ...bien, legible: false }), true);
   assert.equal(renglonIncompleto({ ...bien, accion: 'stock', producto_id: null }), true);
   assert.equal(renglonIncompleto({ ...bien, accion: 'stock', producto_id: 'p1' }), false);
+});
+
+test('leerDescuento: vacío = sin descuento; 0 a 100 vale (coma o punto); fuera de rango o texto = error', () => {
+  assert.deepEqual(leerDescuento(''), { valor: null, error: false });
+  assert.deepEqual(leerDescuento('20'), { valor: 20, error: false });
+  assert.deepEqual(leerDescuento('12,5'), { valor: 12.5, error: false });
+  assert.deepEqual(leerDescuento('0'), { valor: null, error: false });
+  for (const mal of ['-5', '101', 'abc']) assert.deepEqual(leerDescuento(mal), { valor: null, error: true });
+});
+
+test('costoConDescuento: lista 78.400 con 20% → 62.720; redondea al centavo', () => {
+  assert.equal(costoConDescuento(78400, 20), 62720);
+  assert.equal(costoConDescuento(100.05, 33), 67.03);   // 67,0335
+  assert.equal(costoConDescuento(500, null), 500);
+  assert.equal(costoConDescuento(null, 20), null);
+});
+
+test('recalcularCosto: cambiar el % parte siempre de la base (no acumula) y un % inválido no se aplica', () => {
+  const f = { costoBase: 78400, costo: 78400, descTxt: '20' };
+  assert.equal(recalcularCosto(f).costo, 62720);
+  f.descTxt = '10'; assert.equal(recalcularCosto(f).costo, 70560);   // no 56.448
+  f.descTxt = '150'; recalcularCosto(f); assert.equal(f.costo, 78400); assert.equal(f.descError, true);
+  f.descTxt = ''; assert.equal(recalcularCosto(f).costo, 78400); assert.equal(f.descError, false);
+});
+
+test('recalcularCosto: el costo tipeado a mano pasa a ser la nueva base', () => {
+  const f = { costoBase: 78400, costo: 62720, descTxt: '20' };
+  f.costoBase = 50000;   // Daniel tipea 50.000
+  assert.equal(recalcularCosto(f).costo, 40000);
+  f.descTxt = '10'; assert.equal(recalcularCosto(f).costo, 45000);
 });

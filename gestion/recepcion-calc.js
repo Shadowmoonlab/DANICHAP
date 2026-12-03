@@ -2,7 +2,7 @@
 // el "Total de la factura" (subtotal sin IVA + IVA 21% + percepciones). Los costos de los renglones van SIN IVA
 // (son el costo del stock); el total con IVA es lo que se guarda en la compra (cuenta corriente y Libro diario).
 
-import { numeroAR } from './texto.js?v=54';
+import { numeroAR } from './texto.js?v=55';
 
 const IVA = 21;                 // %
 const MAX_PERCEPCIONES = 0.1;   // al reabrir una carga: más del 10% del subtotal ya no se toma como percepciones
@@ -38,6 +38,27 @@ export function leerPercepciones(texto) {
   if (!String(texto ?? '').trim()) return { valor: null, error: false };
   const n = numeroAR(texto);
   return n == null || n < 0 ? { valor: null, error: true } : { valor: n || null, error: false };
+}
+
+/**
+ * Lo escrito en "Desc. %" de un renglón: vacío o 0 = sin descuento; un número de 0 a 100 = ese %;
+ * negativo, mayor a 100 o algo que no es un número = error (no se aplica y el campo se marca en rojo).
+ */
+export function leerDescuento(texto) {
+  if (!String(texto ?? '').trim()) return { valor: null, error: false };
+  const d = numeroAR(texto);
+  return d == null || d < 0 || d > 100 ? { valor: null, error: true } : { valor: d || null, error: false };
+}
+
+/** Costo con el descuento aplicado, redondeado al centavo. */
+export const costoConDescuento = (base, pct) => base == null ? null : pct ? pesos(centavos(n(base) * (1 - pct / 100))) : base;
+
+/** Deja f.costo (lo que se guarda y se suma) = costoBase menos el "Desc. %" (f.descTxt). Siempre parte de la base: no acumula. */
+export function recalcularCosto(f) {
+  const { valor, error } = leerDescuento(f.descTxt);
+  f.descError = error;
+  f.costo = costoConDescuento(f.costoBase, valor);
+  return f;
 }
 
 /**

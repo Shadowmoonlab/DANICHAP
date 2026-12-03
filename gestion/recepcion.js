@@ -4,9 +4,9 @@
 import {
   $, h, icon, vacio, db, toast, money, fechaCorta, estado, nombreProveedor, precioVenta, debounce,
   buscarStock, confirmar, registrarVista, actualizarBadgeRepo, hoyISO, unaVez, aPesos, proveedor, errorAmigable,
-} from './core.js?v=54';
-import { normalizar, numeroAR } from './texto.js?v=54';
-import { precioDeFactura, totalFactura, estadoDelTotal, difiereDelLeido, leerPercepciones, pisaCosto, renglonIncompleto } from './recepcion-calc.js?v=54';
+} from './core.js?v=55';
+import { normalizar, numeroAR } from './texto.js?v=55';
+import { precioDeFactura, totalFactura, estadoDelTotal, difiereDelLeido, leerPercepciones, pisaCosto, renglonIncompleto, recalcularCosto } from './recepcion-calc.js?v=55';
 
 const CATEGORIAS = [
   ['mecanica', 'Mecánica'], ['iluminacion', 'Iluminación'], ['faros', 'Faros'], ['opticas', 'Ópticas'],
@@ -100,7 +100,7 @@ function pasoArchivo() {
         proveedor: prov.value, nro: d.numero || '', fecha: d.fecha || hoyISO(), totalLeido: d.total, origen: 'ia',
         advertencias: d.advertencias, preciosConIva: d.precios_con_iva, iaUso: data.uso ? { modelo: data.modelo, input_tokens: data.uso.input_tokens, output_tokens: data.uso.output_tokens } : null,
         filas: d.renglones.map(r => ({ ...filaVacia(), codigo: r.codigo || '', descripcion: r.descripcion,
-          cantidad: r.cantidad, costo: r.precio_unitario, legible: r.legible && r.cantidad != null, nota: r.nota })),
+          cantidad: r.cantidad, costo: r.precio_unitario, costoBase: r.precio_unitario, legible: r.legible && r.cantidad != null, nota: r.nota })),
       });
     } catch (e) {
       // Cualquier falla (sin conexión, cupo agotado, foto ilegible): seguir a mano, sin perder el proveedor elegido
@@ -160,7 +160,7 @@ function fotoProducto(f, repintar) {
 
 // Renglón sin tocar (el que deja el Enter de la cantidad al final de la carga a mano): no se carga ni traba el Confirmar
 const enBlanco = f => !f.codigo && !f.descripcion.trim() && f.costo == null;
-const filaVacia = () => ({ incluir: true, codigo: '', descripcion: '', cantidad: 1, costo: null, legible: true, nota: null,
+const filaVacia = () => ({ incluir: true, codigo: '', descripcion: '', cantidad: 1, costo: null, costoBase: null, descTxt: '', legible: true, nota: null,
   accion: 'solo', producto_id: null, producto_nombre: '', categoria: 'mecanica', precio_venta: null, repo: null, coincide: [] });
 
 /* ── Paso 2: revisión ────────────────────────────────────────────────── */
@@ -309,8 +309,12 @@ function renderEditor() {
           if (i === b.filas.length - 1) b.filas.push(filaVacia());
           b.enfocarCodigo = i + 1; setTimeout(() => { if (borrador === b) renderEditor(); }, 0); } } })),
       h('td', {}, h('input', { class: 'input input-sm num', value: f.costo ?? '', inputmode: 'decimal', style: 'width:110px', 'aria-label': 'Costo unitario',
-        placeholder: '¿?', oninput: e => { f.costo = numeroAR(e.target.value); f.costoAuto = false; f.sinLista = false; },   // a mano: el código ya no lo pisa
-        onchange: () => { f.legible = f.costo != null && f.cantidad != null; repintar(); } })),
+        placeholder: '¿?', oninput: e => { f.costo = f.costoBase = numeroAR(e.target.value); f.costoAuto = false; f.sinLista = false; },   // a mano: el código ya no lo pisa y es la nueva base del descuento
+        onchange: () => { recalcularCosto(f); f.legible = f.costo != null && f.cantidad != null; repintar(); } })),
+      h('td', {}, h('input', { class: 'input input-sm num' + (f.descError ? ' input-mal' : ''), value: f.descTxt, inputmode: 'decimal', style: 'width:64px', 'aria-label': 'Descuento %',
+        placeholder: '%', title: f.descError ? 'Poné un número de 0 a 100. Así no se aplica.' : '', 'aria-invalid': f.descError ? 'true' : 'false',
+        oninput: e => { f.descTxt = e.target.value; },
+        onchange: () => { recalcularCosto(f); f.legible = f.costo != null && f.cantidad != null; repintar(); } })),
       h('td', { class: 'right num' }, f.costo != null && f.cantidad ? money(f.costo * f.cantidad) : '—'),
       h('td', {}, accion, h('div', { style: 'margin-top:4px' }, detalleAccion)),
       h('td', {}, h('button', { class: 'btn btn-icon btn-red btn-sm', title: 'Quitar renglón', 'aria-label': 'Quitar renglón', onclick: () => { b.filas.splice(i, 1); repintar(); } }, icon('close'))));
@@ -382,7 +386,7 @@ function renderEditor() {
       : h('b', {}, 'Elegí primero el proveedor: así, al escribir el código, la descripción y el costo salen solos.')) : null,
     b.advertencias?.length ? h('div', { class: 'aviso' }, h('b', {}, 'Para revisar: '), b.advertencias.join(' · ')) : null,
     h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl tbl-recep' },
-      h('thead', {}, h('tr', {}, h('th', {}), h('th', {}, 'Código'), h('th', {}, 'Descripción'), h('th', {}, 'Cant.'), h('th', {}, 'Costo unit.'), h('th', { class: 'right' }, 'Subtotal'), h('th', {}, 'Qué hago'), h('th', {}))),
+      h('thead', {}, h('tr', {}, h('th', {}), h('th', {}, 'Código'), h('th', {}, 'Descripción'), h('th', {}, 'Cant.'), h('th', {}, 'Costo unit.'), h('th', {}, 'Desc. %'), h('th', { class: 'right' }, 'Subtotal'), h('th', {}, 'Qué hago'), h('th', {}))),
       h('tbody', {}, ...filas))),
     h('button', { class: 'btn btn-sm', style: 'margin-top:10px', onclick: () => { b.filas.push(filaVacia()); renderEditor(); } }, icon('add'), 'Agregar renglón'),
     bloqueTotal,
@@ -437,7 +441,7 @@ async function completarPorCodigo(f, b) {
   const p = lista?.[0], propio = propios?.[0];
   if (!p && !propio) {
     f.noEnLista = true;
-    if (f.costoAuto) { f.costo = null; f.costoAuto = false; f.legible = false; }   // era de otra lista (cambió el proveedor o el código)
+    if (f.costoAuto) { f.costo = f.costoBase = null; f.costoAuto = false; f.legible = false; }   // era de otra lista (cambió el proveedor o el código)
     return true;
   }
   if (p) {
@@ -446,7 +450,7 @@ async function completarPorCodigo(f, b) {
     // El precio que figura en SU factura: lista (DM) o neto (docs/gestion-v20.sql; sin la columna, neto como antes)
     if (pisaCosto(f)) {
       const { precio, sinLista } = precioDeFactura(p, proveedor(b.proveedor)?.factura_precio);
-      f.costo = aPesos(precio, b.proveedor); f.costoAuto = true; f.sinLista = sinLista;
+      f.costoBase = aPesos(precio, b.proveedor); recalcularCosto(f); f.costoAuto = true; f.sinLista = sinLista;
     }
   }
   if (propio) {
@@ -614,7 +618,7 @@ async function corregirRecepcion(r) {
     corrigiendo: r.id, proveedor: r.proveedor || '', nro: r.nro_comprobante || '', fecha: r.fecha || hoyISO(), origen: r.origen,
     sumaIva, percepciones, totalFijo,
     // Lo que creó un producto nuevo ahora ya existe: al corregir se suma a ese mismo producto
-    filas: (items || []).map(it => ({ ...filaVacia(), codigo: it.codigo || '', descripcion: it.descripcion, cantidad: it.cantidad, costo: it.costo_unit,
+    filas: (items || []).map(it => ({ ...filaVacia(), codigo: it.codigo || '', descripcion: it.descripcion, cantidad: it.cantidad, costo: it.costo_unit, costoBase: it.costo_unit,   // lo guardado ya trae el descuento: el % arranca vacío
       accion: it.producto_id ? 'stock' : 'solo', producto_id: it.producto_id, producto_nombre: it.producto?.nombre || '',
       repo: it.reposicion_item_id ? { id: it.reposicion_item_id, cantidad: it.cantidad, estado: 'pedido' } : null })),
   });
