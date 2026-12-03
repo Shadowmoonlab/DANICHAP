@@ -76,10 +76,13 @@ globalThis.fetch = async (input, init = {}) => {
     const b = JSON.parse(init.body);
     return b.email && b.password ? json({ token: 'rd', cliente: { id: 1, email: 'x', razon_social: 'x', saldo_cc: 0 } }) : new Response('{}', { status: 400 });
   }
-  if (url === 'https://todorepuestosdistr.com/api/portal/catalogo') {
+  // El catálogo real corta en 1000 artículos por respuesta; la 2ª página se pide con ?page=N (el mock ignora ?pagina y ?offset, como un sitio que no los usa)
+  if (url.startsWith('https://todorepuestosdistr.com/api/portal/catalogo')) {
     if (init.headers?.Authorization !== 'Bearer rd') return new Response('no', { status: 401 });
-    return json({ data: Array.from({ length: N.rida }, (_, i) => ({ codigo: `RD${i}`, descripcion: `BUJIA ${i}`, id: i, imagen: '/img/x.jpg', iva: 21,
-      marca: 'M', marca_id: 1, oem: '', precio: 1500 + i + ajuste, rubro: 'Encendido', stock: 5, unidad: 'u' })), lista_id: 1, listas: [{ id: 1, nombre: 'General' }] });
+    const pagina = Number(new URL(url).searchParams.get('page') || 1);
+    const desde = (pagina - 1) * 1000;
+    return json({ data: Array.from({ length: Math.max(0, Math.min(1000, N.rida - desde)) }, (_, k) => { const i = desde + k; return { codigo: `RD${i}`, descripcion: `BUJIA ${i}`, id: i, imagen: '/img/x.jpg', iva: 21,
+      marca: 'M', marca_id: 1, oem: '', precio: 1500 + i + ajuste, rubro: 'Encendido', stock: 5, unidad: 'u' }; }), lista_id: 1, listas: [{ id: 1, nombre: 'General' }] });
   }
 
   // La Primera Alternativa: login Django (CSRF en formulario + cookie) y /lista/ como tabla HTML
@@ -87,10 +90,16 @@ globalThis.fetch = async (input, init = {}) => {
     if ((init.method || 'GET') === 'GET') return html('<form><input type="hidden" name="csrfmiddlewaretoken" value="tk1"><input type="text" name="username"><input type="password" name="password"></form>', { 'Set-Cookie': 'csrftoken=c1; path=/' });
     return String(init.body).includes('csrfmiddlewaretoken=tk1') && cookie.includes('csrftoken=c1') ? html('ok', { 'Set-Cookie': 'sessionid=pa1; path=/' }) : new Response('no', { status: 403 });
   }
-  if (url === 'https://www.laprimeraalternativa.com.ar/lista/') {
-    let t = '<table><tr><th>Código</th><th>Descripción</th><th>Precio</th></tr>';
-    for (let i = 0; i < N.primeraalt; i++) t += `<tr><td>PA${i}</td><td>AMORTIGUADOR ${i}</td><td>${(4000 + i + ajuste).toLocaleString('es-AR')},00</td></tr>`;
-    return cookie.includes('sessionid=pa1') ? html(`${t}</table>`) : html('<input type="password" name="password">');
+  // /reporte_productos: página con link a la descarga (CSV con ;), como pide el robot de seguir el link
+  const logueadaPA = cookie.includes('sessionid=pa1');
+  if (url === 'https://www.laprimeraalternativa.com.ar/reporte_productos') {
+    return logueadaPA ? html('<a href="/ver_carrito/">Carrito</a><a href="/reporte_productos/descargar">Descargar reporte</a>') : html('<input type="password" name="password">');
+  }
+  if (url === 'https://www.laprimeraalternativa.com.ar/reporte_productos/descargar') {
+    if (!logueadaPA) return html('<input type="password" name="password">');
+    let t = 'Codigo;Descripcion;Precio\n';
+    for (let i = 0; i < N.primeraalt; i++) t += `PA${i};AMORTIGUADOR ${i};${(4000 + i + ajuste).toLocaleString('es-AR')},00\n`;
+    return new Response(t, { status: 200, headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="reporte.csv"' } });
   }
 
   if (url.startsWith('https://apidistri.distrisuper.com/api/auth/login')) return json({ access_token: 'ds' });

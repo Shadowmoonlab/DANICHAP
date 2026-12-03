@@ -1,7 +1,8 @@
 // rida.mjs — RIDA / Todo Repuestos (todorepuestosdistr.com, portal de clientes con API JSON)
 // Login:    POST /api/portal/login {email, password} → { token, cliente: { id, email, razon_social, saldo_cc } }
 // Catálogo: GET /api/portal/catalogo (Bearer) → { data: [{ codigo, descripcion, id, imagen, iva, marca, marca_id, oem, precio, rubro,
-//           stock, unidad }], lista_id, listas: [{ id, nombre }] } (todo en una respuesta, ~270 KB)
+//           stock, unidad }], lista_id, listas: [{ id, nombre }] } (~270 KB). Corta en 1000 artículos por respuesta: se pagina
+//           (parámetro no documentado: se prueba page, pagina, offset+limit y per_page+page, y se usa el que trae códigos nuevos).
 // Errores: solo claves y status (nunca valores: el log de GitHub es público ni datos de la cuenta).
 import { correrScraper, env, numero } from './lib/db.mjs';
 import { UA, TIEMPO_MAX_MS, esPrincipal } from './lib/sesion.mjs';
@@ -52,8 +53,49 @@ export function filasDe(r) {
   return filas;
 }
 
+const CORTE = 1000;   // la API devuelve como máximo 1000 artículos por respuesta
+const ESTRATEGIAS = [
+  ['?page=N', p => `catalogo?page=${p}`],
+  ['?pagina=N', p => `catalogo?pagina=${p}`],
+  ['?offset=N&limit=1000', (p, n) => `catalogo?offset=${n}&limit=${CORTE}`],
+  ['?per_page=1000&page=N', p => `catalogo?per_page=${CORTE}&page=${p}`],
+];
+const cant = v => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+const totalDe = r => cant(r.total ?? r.meta?.total ?? r.pagination?.total);
+const ultimaDe = r => cant(r.last_page ?? r.meta?.last_page ?? r.pagination?.last_page);
+
+/** Pide todas las páginas del catálogo con `pedir(ruta)` → JSON. Devuelve la 1ª respuesta con `data` completo. */
+export async function traerCatalogo(pedir) {
+  const primera = await pedir('catalogo');
+  if (!Array.isArray(primera?.data) || !primera.data.length) return primera;
+  const data = [...primera.data];
+  const vistos = new Set(data.map(it => it.codigo));
+  const total = totalDe(primera), ultima = ultimaDe(primera);
+  // Pide una página y devuelve solo los artículos con código nuevo (vacío si falla, repite o viene vacía)
+  const mas = async ruta => {
+    const r = await pedir(ruta).catch(err => { if (err.final) throw err; return null; });
+    const nuevos = (Array.isArray(r?.data) ? r.data : []).filter(it => !vistos.has(it.codigo));
+    for (const it of nuevos) vistos.add(it.codigo);
+    data.push(...nuevos);
+    return nuevos.length;
+  };
+  const completo = p => (total != null && data.length >= total) || (ultima != null && p >= ultima);
+  if (completo(1)) return primera;
+  let elegida;
+  for (const e of ESTRATEGIAS) if (await mas(e[1](2, data.length))) { elegida = e; break; }
+  if (!elegida) {
+    // Ninguna trae más: si la respuesta no llegó al corte, el catálogo estaba entero
+    if (data.length < CORTE) return primera;
+    throw new Error(`catalogo: la API devolvió ${data.length} artículos (el máximo por respuesta) y ninguna paginación probó funcionar (${ESTRATEGIAS.map(e => e[0]).join(', ')}; claves de la respuesta: ${claves(primera)})`);
+  }
+  console.log(`[rida] paginación: ${elegida[0]}`);
+  for (let p = 3; p <= 200 && !completo(p - 1); p++) if (!await mas(elegida[1](p, data.length))) break;
+  return { ...primera, data };
+}
+
 async function scrape() {
-  const r = await api('catalogo', { token: await iniciarSesion() });
+  const token = await iniciarSesion();
+  const r = await traerCatalogo(ruta => api(ruta, { token }));
   console.log(`[rida] ${r.data?.length ?? 0} artículos; claves de la respuesta: ${claves(r)}`);
   return [...new Map(filasDe(r).map(f => [f.codigo, f])).values()];
 }

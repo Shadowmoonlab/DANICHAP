@@ -4,9 +4,9 @@ import assert from 'node:assert/strict';
 
 process.env.SUPABASE_URL ??= 'http://supabase.invalid';   // db.mjs las exige al cargar (no se usan)
 process.env.SUPABASE_SERVICE_KEY ??= 'sin-uso';
-const { filasDe } = await import('../scrapers/rida.mjs');
+const { filasDe, traerCatalogo } = await import('../scrapers/rida.mjs');
 const { resumenDeCuenta } = await import('../scrapers/resumen-rida.mjs');
-const { camposDeLogin, mirarLista } = await import('../scrapers/primeraalternativa.mjs');
+const { camposDeLogin, mirarLista, mirarReporte } = await import('../scrapers/primeraalternativa.mjs');
 const { DISTRIBUIDORES } = await import('../scrapers/distribuidores.mjs');
 
 test('RIDA filasDe: precio = lista = neto, imagen relativa a URL absoluta', () => {
@@ -54,4 +54,43 @@ test('distribuidores: rida activo con resumen y primeraalternativa activa', () =
   assert.equal(por('rida').activo, true);
   assert.equal(por('rida').resumen, 'resumen-rida');
   assert.equal(por('primeraalternativa').activo, true);
+});
+
+// Catálogo ficticio de `n` artículos; el sitio de prueba corta cada respuesta en `tope`
+const articulos = (desde, hasta) => Array.from({ length: Math.max(0, hasta - desde) }, (_, i) => ({ codigo: `T${desde + i}`, precio: 1 }));
+const sitio = (n, tope, param, extra = () => ({})) => async ruta => {
+  const q = new URL(ruta, 'http://x/').searchParams;
+  const pagina = param === 'offset' ? Math.floor(Number(q.get('offset') ?? 0) / tope) + 1 : Number(q.get(param) ?? 1);
+  return { data: articulos((pagina - 1) * tope, Math.min(n, pagina * tope)), ...extra(pagina) };
+};
+
+test('RIDA traerCatalogo: encuentra el parámetro (page / pagina / offset) y junta todas las páginas', async () => {
+  for (const param of ['page', 'pagina', 'offset']) {
+    const r = await traerCatalogo(sitio(2500, 1000, param));
+    assert.equal(r.data.length, 2500, param);
+    assert.equal(new Set(r.data.map(a => a.codigo)).size, 2500, param);
+  }
+});
+
+test('RIDA traerCatalogo: usa total / last_page si la respuesta los trae, y no pide de más', async () => {
+  let pedidos = 0;
+  const con = sitio(2000, 1000, 'page', () => ({ total: 2000 }));
+  const r = await traerCatalogo(ruta => { pedidos++; return con(ruta); });
+  assert.equal(r.data.length, 2000);
+  assert.equal(pedidos, 2);   // 1ª + 2ª página; con total alcanzado no pide una 3ª vacía
+  assert.equal((await traerCatalogo(sitio(1500, 1000, 'page', () => ({ meta: { last_page: 2 } })))).data.length, 1500);
+});
+
+test('RIDA traerCatalogo: catálogo chico (sin corte) y sitio sin paginación', async () => {
+  assert.equal((await traerCatalogo(async () => ({ data: articulos(0, 300) }))).data.length, 300);
+  // Corte en 1000 y ninguna estrategia trae códigos nuevos: error legible, sin valores
+  await assert.rejects(traerCatalogo(async () => ({ data: articulos(0, 1000) })), /1000 artículos.*ninguna paginación probó funcionar.*page/);
+});
+
+test('Primera Alternativa mirarReporte: link de descarga por palabra clave, formulario que no es el login', () => {
+  assert.equal(mirarReporte('<a href="/ver_carrito/">c</a><a href="/reporte_productos/descargar">x</a>').descarga, '/reporte_productos/descargar');
+  assert.equal(mirarReporte('<a href="/a/lista.xlsx">x</a>').descarga, '/a/lista.xlsx');
+  const f = mirarReporte('<form method="post" action="/reporte_productos"><input type="hidden" name="csrfmiddlewaretoken" value="T"><input type="hidden" name="formato" value="csv"><input type="submit" name="ok"></form>').form;
+  assert.deepEqual(f, { accion: '/reporte_productos', metodo: 'POST', campos: { csrfmiddlewaretoken: 'T', formato: 'csv' } });
+  assert.equal(mirarReporte('<form><input type="password" name="p"></form>').form, undefined);
 });
