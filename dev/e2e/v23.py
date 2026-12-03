@@ -360,6 +360,36 @@ def buscador(page):
     return "filtra al instante; 'alm' muestra Almas aunque no tenga deuda; sin resultados avisa"
 
 
+@paso("7b. Cuentas corrientes: chips con todos los proveedores (varios a la vez, con y sin deuda)")
+def chips_proveedores(page):
+    vista(page, "cuentas")
+    chips = page.locator("#cc-filtros .filtro[data-chip]")
+    expect(page.locator("#cc-filtros")).to_be_visible(timeout=8000)
+    page.locator("#cc-lista .cc-fila").first.wait_for(state="attached", timeout=8000)
+    # "Todos" + un chip por proveedor (con y sin deuda); se espera a que la lista termine de repintarse
+    page.wait_for_function("document.querySelectorAll('#cc-filtros [data-chip]').length === document.querySelectorAll('#cc-lista .cc-fila').length + 1", timeout=8000)
+    total = page.locator("#cc-lista .cc-fila").count()
+    page.locator(f"#cc-filtros [data-chip='{PROV}']").click()
+    expect(page.locator(".cc-fila:visible")).to_have_count(1)
+    expect(page.locator(f".cc-fila[data-proveedor='{PROV}']")).to_be_visible()
+    otro = page.locator("#cc-filtros .filtro[data-chip]:not([data-chip='todos']):not([data-chip='%s'])" % PROV).first
+    otro.click()
+    expect(page.locator(".cc-fila:visible")).to_have_count(2)
+    page.fill("#cc-buscar", "alm")                       # la búsqueda también filtra los chips visibles
+    expect(page.locator(".cc-fila:visible")).to_have_count(1)
+    assert page.locator("#cc-filtros [data-chip]:visible").count() == 2   # "Todos" + Almas
+    page.fill("#cc-buscar", "")
+    page.locator("#cc-filtros [data-chip='todos']").click()
+    expect(page.locator(".cc-fila:visible")).to_have_count(total)
+    page.set_viewport_size({"width": 390, "height": 844})
+    try:
+        ov = page.evaluate("(() => { const e = document.getElementById('cc-filtros'); return [getComputedStyle(e).overflowX, document.documentElement.scrollWidth]; })()")
+        assert ov[0] == "auto" and ov[1] <= 395, ov   # en el celular la fila se desplaza, la página no
+    finally:
+        page.set_viewport_size({"width": 1366, "height": 900})
+    return f"{total} proveedores en chips; elegir uno y dos filtra (incluye sin deuda); búsqueda acota chips; 'Todos' limpia; celular desplaza"
+
+
 @paso("8. Imprimir el estado de cuenta del proveedor (vista de impresión limpia)")
 def imprimir(page):
     page.evaluate("window.__impreso = 0; window.print = () => { window.__impreso++; }")
@@ -399,7 +429,7 @@ def main():
         page.on("pageerror", lambda e: errores.append(f"JS: {e}"))
         page.on("console", lambda m: m.type == "error" and not any(x in m.text for x in ("frame-ancestors", "X-Frame")) and errores.append(f"consola: {m.text[:200]}"))
         try:
-            for f in (entrar, recepcion_buscar, distrisuper_cuentas, cheques, vencimientos, resumen_pdf, descuento, imprimir, buscador, celular):
+            for f in (entrar, recepcion_buscar, distrisuper_cuentas, cheques, vencimientos, resumen_pdf, descuento, imprimir, buscador, chips_proveedores, celular):
                 f(page)
         finally:
             try:

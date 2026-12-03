@@ -5,18 +5,18 @@
 import {
   $, h, icon, vacio, db, toast, money, fechaCorta, hoyISO, openModal, closeModal, confirmar, registrarVista, unaVez,
   errorAmigable, estado, linkWhatsApp, proveedor, mostrarVista,
-} from './core.js?v=52';
-import { numeroAR } from './texto.js?v=52';
+} from './core.js?v=53';
+import { numeroAR } from './texto.js?v=53';
 import {
   repartirPago, ordenarCuentas, totalAdeudado, diasVencido, textoResumen, compararResumen, tituloMovimiento,
   sinCargar, plazoSugerido, mismoNumero, importeDoc, compraPorTotal, compraDesdeResumen, notaDesdeResumen,
-  porCuenta, descuentoPronto, baseDescuento, resumenDesdeLectura, avisoVencimientos, ordenarCheques, descuentosDe, leerDescuentos, coincideProveedor,
-} from './cuentas-calc.js?v=52';
+  porCuenta, descuentoPronto, baseDescuento, resumenDesdeLectura, avisoVencimientos, ordenarCheques, descuentosDe, leerDescuentos, coincideProveedor, visibleCuenta,
+} from './cuentas-calc.js?v=53';
 
 const MEDIOS = { efectivo: 'Efectivo', transferencia: 'Transferencia', cheque: 'Cheque', echeq: 'Echeq' };
 const TRAMOS = [['vencido_30', 'vencido 1 a 30 días', 'chip-amber'], ['vencido_60', 'vencido 31 a 60 días', 'chip-vencido'],
   ['vencido_mas', 'vencido hace más de 60 días', 'chip-vencido']];
-const cc = { filas: [], actual: null, movimientos: [], verAnulados: false, vencimientos: null, busqueda: '' };
+const cc = { filas: [], actual: null, movimientos: [], verAnulados: false, vencimientos: null, busqueda: '', elegidos: new Set() };
 const centavos2 = v => Math.round(Number(v || 0) * 100);
 const EMISORES = { propio: 'Propio', tercero: 'De un tercero' };
 const AVISO_V23 = 'Falta correr docs/gestion-v23.sql en Supabase.';
@@ -52,6 +52,7 @@ function pintarLista() {
   cc.actual = null;
   $('cc-detalle').classList.add('hidden');
   $('cc-lista').classList.remove('hidden');
+  for (const k of cc.elegidos) if (!cc.filas.some(f => f.proveedor === k)) cc.elegidos.delete(k);   // proveedor que ya no está
   const conSaldo = cc.filas.filter(f => Number(f.saldo) !== 0);
   const sinSaldo = cc.filas.filter(f => Number(f.saldo) === 0);
   const vencido = cc.filas.reduce((s, f) => s + Number(f.vencido_30) + Number(f.vencido_60) + Number(f.vencido_mas), 0);
@@ -72,16 +73,31 @@ function pintarLista() {
   const sinResultados = h('p', { class: 'hint hidden', id: 'cc-buscar-nada' }, 'No hay proveedores con ese nombre.');
   const buscar = h('input', { class: 'input', type: 'search', id: 'cc-buscar', value: cc.busqueda, placeholder: 'Buscar proveedor. Ej: Bo',
     'aria-label': 'Buscar proveedor', autocomplete: 'off', oninput: e => { cc.busqueda = e.target.value; filtrarLista(); } });
+  // Chips como en Buscar y vender (clases pos-filtros / filtro): "Todos" + cada proveedor, se pueden elegir varios
+  const chips = h('div', { class: 'pos-filtros', id: 'cc-filtros', role: 'toolbar', 'aria-label': 'Elegir qué proveedores ver (uno o varios)' });
+  const pintarChips = () => {
+    const chip = (k, texto) => h('button', { class: 'filtro' + (k == null ? !cc.elegidos.size : cc.elegidos.has(k) ? ' on' : ''),
+      'aria-pressed': String(k == null ? !cc.elegidos.size : cc.elegidos.has(k)), 'data-chip': k ?? 'todos',
+      title: k == null ? 'Ver todos los proveedores' : cc.elegidos.has(k) ? 'Tocá de nuevo para sacarlo' : 'Tocá para ver solo este (podés elegir varios)',
+      onclick: () => { if (k == null) cc.elegidos.clear(); else if (!cc.elegidos.delete(k)) cc.elegidos.add(k); pintarChips(); filtrarLista(); } },
+    k != null && cc.elegidos.has(k) ? icon('check') : null, texto);
+    chips.replaceChildren(chip(null, 'Todos'), ...cc.filas.map(f => chip(f.proveedor, f.nombre)));
+  };
   const filtrarLista = () => {
     let visibles = 0;
     for (const el of $('cc-lista').querySelectorAll('.cc-fila')) {
-      const ve = coincideProveedor(cc.filas.find(f => f.proveedor === el.dataset.proveedor), cc.busqueda);
+      const ve = visibleCuenta(cc.filas.find(f => f.proveedor === el.dataset.proveedor), cc.busqueda, cc.elegidos);
       el.classList.toggle('hidden', !ve);
       visibles += ve;
     }
     const sin = $('cc-lista').querySelector('.cc-sin-saldo');
-    if (sin && cc.busqueda.trim()) sin.open = true;
+    if (sin && (cc.busqueda.trim() || cc.elegidos.size)) sin.open = true;
     sinResultados.classList.toggle('hidden', visibles > 0);
+    // la búsqueda también esconde los chips que no coinciden
+    for (const el of chips.querySelectorAll('[data-chip]')) {
+      const f = cc.filas.find(x => x.proveedor === el.dataset.chip);
+      el.classList.toggle('hidden', Boolean(f) && !coincideProveedor(f, cc.busqueda));
+    }
   };
 
   // filter(Boolean): replaceChildren escribe "null" si un bloque no va
@@ -89,13 +105,15 @@ function pintarLista() {
     h('div', { class: 'cc-acciones' }, h('button', { class: 'btn', id: 'cc-cheques', onclick: verCheques }, icon('money'), 'Libro de cheques')),
     bloqueVencimientos(),
     cc.filas.length ? h('div', { class: 'field cc-buscar', role: 'search' }, buscar) : null,
+    cc.filas.length ? chips : null,
     sinResultados,
     conSaldo.length ? h('div', { class: 'cc-filas' }, ...conSaldo.map(fila))
       : vacio('task_alt', 'No le debés nada a ningún proveedor. Las compras que cargues en Recepción aparecen acá solas.'),
     sinSaldo.length ? h('details', { class: 'cc-sin-saldo' },
       h('summary', {}, `Proveedores sin deuda (${sinSaldo.length})`),
       h('div', { class: 'cc-filas' }, ...sinSaldo.map(fila))) : null].filter(Boolean));
-  if (cc.busqueda) filtrarLista();
+  pintarChips();
+  if (cc.busqueda || cc.elegidos.size) filtrarLista();
 }
 
 /* ── Detalle de un proveedor ─────────────────────────────────────────── */

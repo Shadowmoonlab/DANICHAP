@@ -95,7 +95,7 @@ test('ordenarCheques: a cobrar por fecha (sin fecha al final); cobrados y rechaz
 });
 
 /* ── Precisiones de Daniel: varios descuentos por proveedor, buscador de proveedores ── */
-import { descuentosDe, leerDescuentos, coincideProveedor } from '../gestion/cuentas-calc.js';
+import { descuentosDe, leerDescuentos, coincideProveedor, visibleCuenta } from '../gestion/cuentas-calc.js';
 
 test('descuentosDe: la lista guardada en el proveedor, sin los renglones inválidos', () => {
   assert.deepEqual(descuentosDe({ descuentos: [{ nombre: 'Pagando a 7 días', pct: 5 }, { nombre: 'x', pct: 0 }, null, { pct: '3' }] }),
@@ -119,6 +119,16 @@ test('coincideProveedor: busca sin importar mayúsculas ni acentos; vacío muest
   assert.equal(coincideProveedor({ nombre: 'Casa Peña', proveedor: 'pena' }, 'PENA'), true);
   assert.equal(coincideProveedor({ nombre: 'Almas', proveedor: 'almas' }, 'bo'), false);
   assert.equal(coincideProveedor({ nombre: 'Almas', proveedor: 'almas' }, '  '), true);
+});
+
+test('visibleCuenta: chips elegidos (con o sin deuda) y búsqueda se combinan', () => {
+  const a = { nombre: 'Almas', proveedor: 'almas', saldo: 0 }, b = { nombre: 'Bosch', proveedor: 'bosch', saldo: 500 };
+  assert.equal(visibleCuenta(a, '', new Set()), true);                      // sin chips: todos
+  assert.equal(visibleCuenta(a, '', new Set(['almas'])), true);             // elegido sin deuda: aparece
+  assert.equal(visibleCuenta(b, '', new Set(['almas'])), false);
+  assert.equal(visibleCuenta(b, '', new Set(['almas', 'bosch'])), true);    // varios a la vez
+  assert.equal(visibleCuenta(a, 'bo', new Set(['almas'])), false);          // además tiene que coincidir con la búsqueda
+  assert.equal(visibleCuenta(b, 'bo', undefined), true);
 });
 
 /* ── Revisión: el descuento va sobre lo que el pago cancela; resumen con saldo y sin comprobantes avisa ── */

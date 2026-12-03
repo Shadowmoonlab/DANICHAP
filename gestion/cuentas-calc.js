@@ -328,3 +328,6 @@ const sinAcentos = t => String(t ?? '').toLowerCase().normalize('NFD').replace(/
 /** Buscador de Cuentas corrientes: el nombre (o el código) contiene lo escrito, sin mayúsculas ni acentos. */
 export const coincideProveedor = (f, q) => !String(q ?? '').trim()
   || [f?.nombre, f?.proveedor].some(x => sinAcentos(x).includes(sinAcentos(String(q).trim())));
+
+/** Cuentas corrientes: ¿se ve este proveedor? Tiene que estar entre los chips elegidos (ninguno elegido = todos) y coincidir con la búsqueda. */
+export const visibleCuenta = (f, q, elegidos) => (!elegidos?.size || elegidos.has(f?.proveedor)) && coincideProveedor(f, q);
