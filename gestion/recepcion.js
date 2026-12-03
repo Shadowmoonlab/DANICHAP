@@ -4,9 +4,9 @@
 import {
   $, h, icon, vacio, db, toast, money, fechaCorta, estado, nombreProveedor, precioVenta, debounce,
   buscarStock, confirmar, registrarVista, actualizarBadgeRepo, hoyISO, unaVez, aPesos, proveedor, errorAmigable,
-} from './core.js?v=59';
-import { normalizar, numeroAR } from './texto.js?v=59';
-import { precioDeFactura, totalFactura, estadoDelTotal, difiereDelLeido, leerPercepciones, pisaCosto, renglonIncompleto, recalcularCosto } from './recepcion-calc.js?v=59';
+} from './core.js?v=60';
+import { normalizar, numeroAR } from './texto.js?v=60';
+import { precioDeFactura, totalFactura, estadoDelTotal, difiereDelLeido, leerPercepciones, pisaCosto, renglonIncompleto, recalcularCosto } from './recepcion-calc.js?v=60';
 
 const CATEGORIAS = [
   ['mecanica', 'Mecánica'], ['iluminacion', 'Iluminación'], ['faros', 'Faros'], ['opticas', 'Ópticas'],
@@ -311,8 +311,8 @@ function renderEditor() {
       h('td', {}, h('input', { class: 'input input-sm num', value: f.costo ?? '', inputmode: 'decimal', style: 'width:110px', 'aria-label': 'Costo unitario',
         placeholder: '¿?', oninput: e => { f.costo = f.costoBase = numeroAR(e.target.value); f.costoAuto = false; f.sinLista = false; },   // a mano: el código ya no lo pisa y es la nueva base del descuento
         onchange: () => { recalcularCosto(f); f.legible = f.costo != null && f.cantidad != null; repintar(); } })),
-      h('td', {}, h('input', { class: 'input input-sm num' + (f.descError ? ' input-mal' : ''), value: f.descTxt, inputmode: 'decimal', style: 'width:64px', 'aria-label': 'Descuento %',
-        placeholder: '%', title: f.descError ? 'Poné un número de 0 a 100. Así no se aplica.' : '', 'aria-invalid': f.descError ? 'true' : 'false',
+      h('td', {}, h('input', { class: 'input input-sm num' + (f.descError ? ' input-mal' : ''), value: f.descTxt, inputmode: 'text', style: 'width:72px', 'aria-label': 'Descuento %',
+        placeholder: '%', title: f.descError ? 'Poné un número de 0 a 100, o varios con + (ej. 20+5). Así no se aplica.' : 'Un % (ej. 20) o varios uno sobre otro (ej. 20+5)', 'aria-invalid': f.descError ? 'true' : 'false',
         oninput: e => { f.descTxt = e.target.value; },
         onchange: () => { recalcularCosto(f); f.legible = f.costo != null && f.cantidad != null; repintar(); } })),
       h('td', { class: 'right num' }, f.costo != null && f.cantidad ? money(f.costo * f.cantidad) : '—'),

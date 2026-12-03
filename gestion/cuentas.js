@@ -5,14 +5,14 @@
 import {
   $, h, icon, vacio, db, toast, money, fechaCorta, hoyISO, openModal, closeModal, confirmar, registrarVista, unaVez,
   errorAmigable, estado, linkWhatsApp, proveedor, mostrarVista,
-} from './core.js?v=59';
-import { numeroAR } from './texto.js?v=59';
+} from './core.js?v=60';
+import { numeroAR } from './texto.js?v=60';
 import {
   repartirPago, planPago, ordenarCuentas, totalAdeudado, diasVencido, textoResumen, compararResumen, tituloMovimiento,
   sinCargar, plazoSugerido, mismoNumero, importeDoc, compraPorTotal, compraDesdeResumen, notaDesdeResumen,
   porCuenta, descuentoPronto, baseDescuento, resumenDesdeLectura, avisoVencimientos, ordenarCheques, descuentosDe, leerDescuentos, coincideProveedor, visibleCuenta,
   tableroDeuda, chequesPorCobrar, diferenciaResumenes,
-} from './cuentas-calc.js?v=59';
+} from './cuentas-calc.js?v=60';
 
 const MEDIOS = { efectivo: 'Efectivo', transferencia: 'Transferencia', cheque: 'Cheque', echeq: 'Echeq' };
 const TRAMOS = [['vencido_30', 'vencido 1 a 30 días', 'chip-amber'], ['vencido_60', 'vencido 31 a 60 días', 'chip-vencido'],

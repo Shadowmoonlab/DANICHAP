@@ -139,3 +139,12 @@ test('recalcularCosto: el costo tipeado a mano pasa a ser la nueva base', () => 
   assert.equal(recalcularCosto(f).costo, 40000);
   f.descTxt = '10'; assert.equal(recalcularCosto(f).costo, 45000);
 });
+
+test('Desc. % acepta descuentos sucesivos en el renglón: 20+5 sobre 78.400 = 59.584', async () => {
+  const { leerDescuento, costoConDescuento } = await import('../gestion/recepcion-calc.js');
+  const { valor, error } = leerDescuento('20+5');
+  assert.equal(error, false);
+  assert.equal(costoConDescuento(78400, valor), 59584);
+  assert.equal(leerDescuento('20+150').error, true);
+  assert.equal(costoConDescuento(78400, leerDescuento('20').valor), 62720);
+});

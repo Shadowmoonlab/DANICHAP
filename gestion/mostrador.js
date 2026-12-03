@@ -3,11 +3,11 @@ import {
   $, h, icon, vacio, db, toast, money, fecha, PAGOS, debounce, estado, nombreProveedor, mesListaDe, precioVenta,
   buscarPrecios, buscarStock, openModal, closeModal, confirmar, copiar, linkWhatsApp, registrarVista,
   actualizarBadgeRepo, unaVez, hoyISO, gananciaDe, gananciaDePrecio, buscarParecidos, errorAmigable, buscarListado, listarStock,
-} from './core.js?v=59';
-import { numeroAR, palabras, normalizar } from './texto.js?v=59';
-import { presupuesto as textoPresupuesto } from './plantillas.js?v=59';
-import { imprimirComprobante } from './comprobante.js?v=59';
-import { editarCliente } from './clientes.js?v=59';
+} from './core.js?v=60';
+import { numeroAR, palabras, normalizar } from './texto.js?v=60';
+import { presupuesto as textoPresupuesto } from './plantillas.js?v=60';
+import { imprimirComprobante } from './comprobante.js?v=60';
+import { editarCliente } from './clientes.js?v=60';
 
 let resultados = [];
 let selIdx = -1;

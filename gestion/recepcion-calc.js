@@ -2,7 +2,7 @@
 // el "Total de la factura" (subtotal sin IVA + IVA 21% + percepciones). Los costos de los renglones van SIN IVA
 // (son el costo del stock); el total con IVA es lo que se guarda en la compra (cuenta corriente y Libro diario).
 
-import { numeroAR } from './texto.js?v=59';
+import { numeroAR } from './texto.js?v=60';
 
 const IVA = 21;                 // %
 const MAX_PERCEPCIONES = 0.1;   // al reabrir una carga: más del 10% del subtotal ya no se toma como percepciones
@@ -46,6 +46,13 @@ export function leerPercepciones(texto) {
  */
 export function leerDescuento(texto) {
   if (!String(texto ?? '').trim()) return { valor: null, error: false };
+  // Descuentos sucesivos en el mismo renglón (uno excepcional sobre otro): "20+5" → 24 (100 → 80 → 76)
+  if (String(texto).includes('+')) {
+    const ps = String(texto).split('+').map(t => numeroAR(t));
+    if (ps.some(p => p == null || p < 0 || p > 100)) return { valor: null, error: true };
+    const resto = ps.reduce((r, p) => r * (100 - p) / 100, 100);
+    return { valor: 100 - resto || null, error: false };
+  }
   const d = numeroAR(texto);
   return d == null || d < 0 || d > 100 ? { valor: null, error: true } : { valor: d || null, error: false };
 }
