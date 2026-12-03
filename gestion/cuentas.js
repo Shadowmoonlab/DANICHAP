@@ -5,18 +5,19 @@
 import {
   $, h, icon, vacio, db, toast, money, fechaCorta, hoyISO, openModal, closeModal, confirmar, registrarVista, unaVez,
   errorAmigable, estado, linkWhatsApp, proveedor, mostrarVista,
-} from './core.js?v=55';
-import { numeroAR } from './texto.js?v=55';
+} from './core.js?v=54';
+import { numeroAR } from './texto.js?v=54';
 import {
   repartirPago, ordenarCuentas, totalAdeudado, diasVencido, textoResumen, compararResumen, tituloMovimiento,
   sinCargar, plazoSugerido, mismoNumero, importeDoc, compraPorTotal, compraDesdeResumen, notaDesdeResumen,
   porCuenta, descuentoPronto, baseDescuento, resumenDesdeLectura, avisoVencimientos, ordenarCheques, descuentosDe, leerDescuentos, coincideProveedor, visibleCuenta,
-} from './cuentas-calc.js?v=55';
+  tableroDeuda, chequesPorCobrar, diferenciaResumenes,
+} from './cuentas-calc.js?v=54';
 
 const MEDIOS = { efectivo: 'Efectivo', transferencia: 'Transferencia', cheque: 'Cheque', echeq: 'Echeq' };
 const TRAMOS = [['vencido_30', 'vencido 1 a 30 días', 'chip-amber'], ['vencido_60', 'vencido 31 a 60 días', 'chip-vencido'],
   ['vencido_mas', 'vencido hace más de 60 días', 'chip-vencido']];
-const cc = { filas: [], actual: null, movimientos: [], verAnulados: false, vencimientos: null, busqueda: '', elegidos: new Set() };
+const cc = { filas: [], actual: null, movimientos: [], verAnulados: false, vencimientos: null, tablero: {}, busqueda: '', elegidos: new Set() };
 const centavos2 = v => Math.round(Number(v || 0) * 100);
 const EMISORES = { propio: 'Propio', tercero: 'De un tercero' };
 const AVISO_V23 = 'Falta correr docs/gestion-v23.sql en Supabase.';
@@ -28,10 +29,43 @@ const mensaje = (error, queNoSeHizo) => (error?.code === 'P0001' ? `${queNoSeHiz
 const faltaSql = error => /cc_proveedores|cc_movimientos|pagos_proveedor/.test(error?.message ?? '') && /find|exist|schema cache/i.test(error.message);
 const AVISO_SQL = 'Falta activar las cuentas corrientes en la base (docs/gestion-v18.sql).';
 
+/* ── Tablero de proveedores: arriba de la lista ───────────────────────── */
+// Cheques pendientes y últimos resúmenes de los proveedores; si alguna consulta falla, esa tarjeta muestra "—" (el resto sigue)
+async function traerTablero() {
+  const [ch, rs] = await Promise.all([
+    db.from('pagos_proveedor').select('monto, medio, anulado, cheque_estado, cheque_fecha_cobro').in('medio', ['cheque', 'echeq']).eq('cheque_estado', 'pendiente').eq('anulado', false),
+    db.from('resumenes_proveedor').select('proveedor, fecha_lectura, saldo_segun_proveedor').order('fecha_lectura', { ascending: false }).limit(1000)]);
+  if (ch.error) console.warn('[gestion] cheques del tablero:', ch.error.message);
+  if (rs.error) console.warn('[gestion] resúmenes del tablero:', rs.error.message);
+  return { cheques: ch.error ? null : ch.data, resumenes: rs.error ? null : rs.data };
+}
+
+function tablero() {
+  const d = tableroDeuda(cc.filas);
+  const venc = cc.vencimientos?.error ? null : avisoVencimientos(cc.vencimientos?.filas, hoyISO());
+  const ch = cc.tablero.cheques ? chequesPorCobrar(cc.tablero.cheques, hoyISO()) : null;
+  const dif = cc.tablero.resumenes ? diferenciaResumenes(cc.filas, cc.tablero.resumenes) : null;
+  const tarjeta = (id, titulo, valor, extra, clase = '') => h('div', { class: `card stat cc-dash-card ${clase}`, id },
+    h('div', { class: 'l' }, titulo), h('div', { class: 'v num' }, valor), extra ? h('span', { class: 'd' }, extra) : null);
+  const top = d.top.map(f => h('li', {}, h('button', { class: 'cc-dash-top-fila', type: 'button', 'data-proveedor': f.proveedor, onclick: () => verDetalle(f) },
+    h('span', { class: 'cc-dash-nombre' }, f.nombre), h('b', { class: 'num' }, money(f.saldo)))));
+  return h('div', { class: 'cc-dash', id: 'cc-dash' },
+    h('div', { class: 'cc-dash-grid' },
+      h('div', { class: 'card stat cc-dash-card' }, h('div', { class: 'l' }, 'Total que se debe'), h('div', { class: 'v num', id: 'cc-adeudado' }, money(d.total))),
+      tarjeta('cc-dash-vencido', 'Vencido', money(d.vencido), d.vencido > 0 ? 'ya pasó el plazo de pago' : 'nada vencido', d.vencido > 0 ? 'bad' : 'good'),
+      tarjeta('cc-dash-7dias', 'Vence en 7 días', venc ? money(venc.totalPorVencer) : '—', venc ? `${venc.porVencer.length} ${venc.porVencer.length === 1 ? 'factura' : 'facturas'}` : 'sin datos de vencimientos'),
+      tarjeta('cc-dash-cheques', 'Cheques por cobrar en 7 días', ch ? money(ch.total) : '—', ch ? `${ch.cantidad} ${ch.cantidad === 1 ? 'cheque' : 'cheques'}` : 'sin datos de cheques'),
+      tarjeta('cc-dash-dif', 'Diferencia con los resúmenes', dif?.conResumen ? money(dif.diferencia) : '—',
+        !dif ? 'sin datos de resúmenes' : !dif.conResumen ? 'ningún proveedor tiene resumen' : `${dif.conResumen} ${dif.conResumen === 1 ? 'proveedor con resumen' : 'proveedores con resumen'}, ${dif.conDiferencia} con diferencia`,
+        dif?.conDiferencia ? 'bad' : '')),
+    h('div', { class: 'card card-pad cc-dash-lista', id: 'cc-dash-top' }, h('h4', {}, 'A los que más les debés'),
+      top.length ? h('ol', { class: 'cc-dash-top' }, ...top) : h('p', { class: 'hint' }, 'No le debés nada a ningún proveedor.')));
+}
+
 /* ── Lista: lo que se le debe a cada proveedor ───────────────────────── */
 async function cargar() {
-  const [{ data, error }, vencimientos] = await Promise.all([db.rpc('cc_proveedores', {}), traerVencimientos()]);
-  cc.vencimientos = vencimientos;
+  const [{ data, error }, vencimientos, tablero] = await Promise.all([db.rpc('cc_proveedores', {}), traerVencimientos(), traerTablero()]);
+  cc.vencimientos = vencimientos; cc.tablero = tablero;
   if (error) {
     $('cc-total').replaceChildren();
     $('cc-lista').replaceChildren(vacio('error', faltaSql(error) ? AVISO_SQL : errorAmigable(error, 'No se pudieron traer las cuentas')));
@@ -55,10 +89,7 @@ function pintarLista() {
   for (const k of cc.elegidos) if (!cc.filas.some(f => f.proveedor === k)) cc.elegidos.delete(k);   // proveedor que ya no está
   const conSaldo = cc.filas.filter(f => Number(f.saldo) !== 0);
   const sinSaldo = cc.filas.filter(f => Number(f.saldo) === 0);
-  const vencido = cc.filas.reduce((s, f) => s + Number(f.vencido_30) + Number(f.vencido_60) + Number(f.vencido_mas), 0);
-  $('cc-total').replaceChildren(h('div', { class: 'stats stats-2' },
-    h('div', { class: 'card stat' }, h('div', { class: 'v num', id: 'cc-adeudado' }, money(totalAdeudado(cc.filas))), h('div', { class: 'l' }, 'Total que debés a proveedores')),
-    h('div', { class: `card stat ${vencido > 0 ? 'bad' : 'good'}` }, h('div', { class: 'v num' }, money(vencido)), h('div', { class: 'l' }, vencido > 0 ? 'De eso, ya vencido' : 'Nada vencido'))));
+  $('cc-total').replaceChildren(tablero());
 
   const fila = f => h('button', { class: 'cc-fila card', 'data-proveedor': f.proveedor, onclick: () => verDetalle(f) },
     h('div', { class: 'cc-fila-top' },

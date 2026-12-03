@@ -331,3 +331,49 @@ export const coincideProveedor = (f, q) => !String(q ?? '').trim()
 
 /** Cuentas corrientes: ¿se ve este proveedor? Tiene que estar entre los chips elegidos (ninguno elegido = todos) y coincidir con la búsqueda. */
 export const visibleCuenta = (f, q, elegidos) => (!elegidos?.size || elegidos.has(f?.proveedor)) && coincideProveedor(f, q);
+
+/* ── Tablero de proveedores (arriba de la lista de Cuentas corrientes) ───────────────────────────── */
+const sumarDias = (hoy, k) => { const d = aDia(hoy); d.setDate(d.getDate() + k); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+
+/** Total adeudado, lo vencido y los `limite` proveedores a los que más se les debe (cc_proveedores). */
+export function tableroDeuda(filas, limite = 5) {
+  const lista = Array.isArray(filas) ? filas : [];
+  const vencidoDe = f => centavos(f.vencido_30) + centavos(f.vencido_60) + centavos(f.vencido_mas);
+  return {
+    total: totalAdeudado(lista),
+    vencido: pesos(lista.reduce((s, f) => s + vencidoDe(f), 0)),
+    top: lista.filter(f => centavos(f.saldo) > 0).sort((a, b) => n(b.saldo) - n(a.saldo)).slice(0, limite),
+  };
+}
+
+/** Cheques entregados que se cobran en los próximos `dias` días (incluye los que ya se pueden cobrar): cantidad y total. */
+export function chequesPorCobrar(cheques, hoy, dias = 7) {
+  const tope = sumarDias(hoy, dias);
+  const lista = (Array.isArray(cheques) ? cheques : []).filter(c => ['cheque', 'echeq'].includes(c.medio) && !c.anulado
+    && (c.cheque_estado ?? 'pendiente') === 'pendiente' && c.cheque_fecha_cobro && String(c.cheque_fecha_cobro).slice(0, 10) <= tope);
+  return { cantidad: lista.length, total: pesos(lista.reduce((s, c) => s + centavos(c.monto), 0)) };
+}
+
+/**
+ * Lo que dicen los resúmenes de los proveedores contra lo que dice el sistema, solo de los que tienen resumen (el último de cada uno).
+ * `diferencia` = suma de (proveedor - sistema): positivo = el proveedor dice que se le debe más.
+ * @param {{proveedor: string, saldo: number}[]} filas  cc_proveedores
+ * @param {{proveedor: string, fecha_lectura: string, saldo_segun_proveedor: number|null}[]} resumenes
+ */
+export function diferenciaResumenes(filas, resumenes) {
+  const ultimo = new Map();
+  for (const r of Array.isArray(resumenes) ? resumenes : []) {
+    if (r.saldo_segun_proveedor == null) continue;
+    const prev = ultimo.get(r.proveedor);
+    if (!prev || String(r.fecha_lectura) > String(prev.fecha_lectura)) ultimo.set(r.proveedor, r);
+  }
+  let total = 0, conDiferencia = 0, conResumen = 0;
+  for (const f of Array.isArray(filas) ? filas : []) {
+    const r = ultimo.get(f.proveedor);
+    if (!r) continue;
+    const d = centavos(r.saldo_segun_proveedor) - centavos(f.saldo);
+    conResumen++; total += d;
+    if (Math.abs(d) >= 100) conDiferencia++;
+  }
+  return { diferencia: pesos(total), conResumen, conDiferencia };
+}

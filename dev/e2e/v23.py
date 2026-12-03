@@ -251,6 +251,47 @@ def vencimientos(page):
     return "vencida y por vencer listadas; aviso al entrar con botón Ver; no se repite en la sesión"
 
 
+@paso("10. Cuentas corrientes: tablero de proveedores arriba (deuda, vencido, 7 días, cheques, diferencia, top 5 que abre el detalle) y una sola alerta de vencidos")
+def tablero(page):
+    limpiar(page)
+    page.evaluate("async p => _supabase.from('proveedores').update({ plazo_dias: 30 }).eq('slug', p)", PROV)
+    hoy = page.evaluate("(() => { const d = new Date(Date.now() - new Date().getTimezoneOffset() * 60000); return d.toISOString().slice(0, 10); })()")
+    dias = lambda n: page.evaluate("([h, n]) => { const d = new Date(h + 'T12:00:00'); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); }", [hoy, n])
+    compra(page, PROV, f"{MARCA}-TV", dias(-45), 7000)     # vencida hace 15 días
+    compra(page, PROV, f"{MARCA}-TP", dias(-27), 3000)     # vence en 3 días
+    vista(page, "cuentas")
+    expect(page.locator("#cc-dash")).to_be_visible(timeout=8000)
+    page.wait_for_function("document.querySelector('#cc-dash-top li')", timeout=8000)
+    cifras = lambda sel: re.sub(r"\D", "", page.locator(sel).inner_text())
+    esperado = page.evaluate("""async () => { const f = (await _supabase.rpc('cc_proveedores', {})).data;
+        const venc = f.reduce((s, x) => s + Number(x.vencido_30) + Number(x.vencido_60) + Number(x.vencido_mas), 0);
+        return { total: Math.round(f.reduce((s, x) => s + Math.max(0, Number(x.saldo)), 0)), venc: Math.round(venc) }; }""")
+    assert cifras("#cc-adeudado") == str(esperado["total"]), (cifras("#cc-adeudado"), esperado)
+    assert cifras("#cc-dash-vencido .v") == str(esperado["venc"]) and esperado["venc"] >= 7000, esperado
+    assert int(cifras("#cc-dash-7dias .v")) >= 3000
+    for i in ("cc-dash-cheques", "cc-dash-dif"):
+        expect(page.locator(f"#{i}")).to_be_visible()
+    # arriba de los chips y del buscador; la alerta de vencidos es una sola
+    ys = page.evaluate("['cc-dash', 'cc-filtros', 'cc-buscar'].map(i => document.getElementById(i).getBoundingClientRect().top)")
+    assert ys[0] < ys[1] and ys[0] < ys[2], ys
+    expect(page.locator("#cc-vencimientos")).to_have_count(1)
+    assert 1 <= page.locator("#cc-dash-top li").count() <= 5
+    page.screenshot(path="dev/e2e/capturas/cuentas_dashboard.png", full_page=True)
+    page.locator("#cc-dash-top [data-proveedor]").first.click()
+    expect(page.locator("#cc-detalle h3").first).to_be_visible(timeout=8000)
+    # celular: una columna
+    page.set_viewport_size({"width": 390, "height": 844})
+    try:
+        vista(page, "ventas"); vista(page, "cuentas")
+        expect(page.locator("#cc-dash")).to_be_visible(timeout=8000)
+        cols = page.evaluate("getComputedStyle(document.querySelector('.cc-dash-grid')).gridTemplateColumns.split(' ').length")
+        assert cols == 1 and page.evaluate("document.documentElement.scrollWidth") <= 395, cols
+    finally:
+        page.set_viewport_size({"width": 1366, "height": 900})
+    limpiar(page)
+    return "totales coinciden con la base; arriba de chips y buscador; top 5 abre el detalle; una columna en 390px"
+
+
 @paso("6. Cargar resumen (PDF): se lee, se muestra el saldo y se guarda para comparar (función leída simulada)")
 def resumen_pdf(page):
     guardado = {}
@@ -429,7 +470,7 @@ def main():
         page.on("pageerror", lambda e: errores.append(f"JS: {e}"))
         page.on("console", lambda m: m.type == "error" and not any(x in m.text for x in ("frame-ancestors", "X-Frame")) and errores.append(f"consola: {m.text[:200]}"))
         try:
-            for f in (entrar, recepcion_buscar, distrisuper_cuentas, cheques, vencimientos, resumen_pdf, descuento, imprimir, buscador, chips_proveedores, celular):
+            for f in (entrar, recepcion_buscar, distrisuper_cuentas, cheques, vencimientos, tablero, resumen_pdf, descuento, imprimir, buscador, chips_proveedores, celular):
                 f(page)
         finally:
             try:

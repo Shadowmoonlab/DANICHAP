@@ -16,11 +16,11 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;700;900&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet"/>
 <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
-<link rel="stylesheet" href="gestion.css?v=14"/>
+<link rel="stylesheet" href="gestion.css?v=13"/>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js" defer></script>
 <script src="toast.js?v=3" defer></script>
 <script src="supabase.js?v=2" defer></script>
-<script type="module" src="gestion/main.js?v=55"></script>
+<script type="module" src="gestion/main.js?v=54"></script>
 </head>
 <body>
 
@@ -45,8 +45,7 @@
     <button id="g-logout" class="link" title="Salir" aria-label="Salir"><span class="ms">logout</span></button>
   </div>
   <nav class="tabs" role="tablist" aria-label="Secciones">
-    <button class="tab active" data-view="inicio" title="El resumen del negocio de un vistazo"><span class="ms">home</span>Inicio</button>
-    <button class="tab" data-view="mostrador" title="Buscar precios en todos los proveedores, vender y cobrar"><span class="ms">point_of_sale</span>Buscar y vender</button>
+    <button class="tab active" data-view="mostrador" title="Buscar precios en todos los proveedores, vender y cobrar"><span class="ms">point_of_sale</span>Buscar y vender</button>
     <button class="tab" data-view="reposicion"><span class="ms">local_shipping</span>Reposición <span class="badge hidden" id="badge-repo">0</span></button>
     <button class="tab" data-view="recepcion"><span class="ms">document_scanner</span>Recepción</button>
     <button class="tab" data-view="ventas"><span class="ms">receipt_long</span>Ventas</button>
@@ -61,37 +60,8 @@
 <main>
   <div id="g-avisos"></div>
 
-  <!-- ═══ INICIO ═══ -->
-  <section id="view-inicio" class="view">
-    <div class="view-title"><h2>Inicio</h2></div>
-    <div id="ini-alertas" class="ini-alertas hidden" role="region" aria-label="Avisos importantes"></div>
-
-    <h3 class="ini-h">Hoy</h3>
-    <div id="ini-hoy" class="ini-grid ini-grid-4"></div>
-
-    <h3 class="ini-h">Para hacer hoy</h3>
-    <ul id="ini-hacer" class="card ini-hacer">
-      <li id="ini-hacer-cheques"></li><li id="ini-hacer-facturas"></li><li id="ini-hacer-fiados"></li><li id="ini-hacer-repo"></li>
-    </ul>
-
-    <h3 class="ini-h">Caja de hoy por medio de pago</h3>
-    <div id="ini-caja" class="ini-grid ini-grid-4"></div>
-
-    <h3 class="ini-h">Ventas de los últimos 30 días</h3>
-    <div id="ini-30dias"></div>
-
-    <div class="ini-grid ini-grid-3 ini-tops">
-      <div><h3 class="ini-h">Lo que más ganancia dejó</h3><div id="ini-articulos-box"></div></div>
-      <div><h3 class="ini-h">Fiado</h3><div id="ini-fiado-box"></div></div>
-      <div><h3 class="ini-h">Deuda con proveedores</h3><div id="ini-deuda-box"></div></div>
-    </div>
-
-    <h3 class="ini-h">Precios de los proveedores</h3>
-    <div id="ini-precios" class="ini-grid ini-grid-2"></div>
-  </section>
-
   <!-- ═══ MOSTRADOR ═══ -->
-  <section id="view-mostrador" class="view hidden">
+  <section id="view-mostrador" class="view">
     <div class="pos">
       <div>
         <div class="search-box">

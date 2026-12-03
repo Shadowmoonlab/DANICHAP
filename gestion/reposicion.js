@@ -4,9 +4,9 @@ import {
   $, h, icon, vacio, db, toast, money, fecha, estado, proveedor, nombreProveedor, DIAS_LARGO, debounce,
   buscarPrecios, openModal, closeModal, copiar, linkWhatsApp, pedirNumero, registrarVista, actualizarBadgeRepo,
   mostrarVista, aPesos,
-} from './core.js?v=55';
-import { palabras } from './texto.js?v=55';
-import { pedidoProveedor } from './plantillas.js?v=55';
+} from './core.js?v=54';
+import { palabras } from './texto.js?v=54';
+import { pedidoProveedor } from './plantillas.js?v=54';
 
 let repoEstado = 'pendiente';
 

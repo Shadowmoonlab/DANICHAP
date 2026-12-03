@@ -1,5 +1,5 @@
 // gestion/comprobante.js — Comprobante interno imprimible (no fiscal)
-import { $, h, money, estado, PAGOS } from './core.js?v=55';
+import { $, h, money, estado, PAGOS } from './core.js?v=54';
 
 export function imprimirComprobante(v) {
   const { config } = estado;

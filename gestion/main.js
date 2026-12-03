@@ -1,17 +1,18 @@
 // gestion/main.js — Entrada del panel: acceso solo admin, pestañas, atajos de teclado e inicio de módulos.
 import {
   $, closeModal, modalAbierto, mostrarVista, vistaActual, cargarConfig, cargarProveedores, actualizarBadgeRepo,
-} from './core.js?v=55';
-import { iniciarInicio } from './inicio.js?v=55';
-import { iniciarMostrador, limpiarBusqueda } from './mostrador.js?v=55';
-import { iniciarReposicion } from './reposicion.js?v=55';
-import { iniciarRecepcion } from './recepcion.js?v=55';
-import { iniciarVentas } from './ventas.js?v=55';
-import { iniciarLibro } from './libro.js?v=55';
-import { iniciarClientes, cargarClientes } from './clientes.js?v=55';
-import { iniciarProveedores } from './proveedores.js?v=55';
-import { iniciarCuentas, avisarVencimientos } from './cuentas.js?v=55';
-import { iniciarAjustes } from './ajustes.js?v=55';
+} from './core.js?v=54';
+import { iniciarMostrador, limpiarBusqueda } from './mostrador.js?v=54';
+import { iniciarReposicion } from './reposicion.js?v=54';
+import { iniciarRecepcion } from './recepcion.js?v=54';
+import { iniciarVentas } from './ventas.js?v=54';
+import { iniciarLibro } from './libro.js?v=54';
+import { iniciarClientes, cargarClientes } from './clientes.js?v=54';
+import { iniciarProveedores } from './proveedores.js?v=54';
+import { iniciarCuentas, avisarVencimientos } from './cuentas.js?v=54';
+import { iniciarAjustes } from './ajustes.js?v=54';
+
+const VISTAS = ['mostrador', 'reposicion', 'recepcion', 'ventas', 'libro', 'clientes', 'proveedores', 'cuentas', 'ajustes'];
 
 async function verificarAcceso() {
   const user = await Auth.getUser();
@@ -49,14 +50,16 @@ async function iniciar() {
   document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () => mostrarVista(t.dataset.view)));
 
   await Promise.all([cargarConfig(), cargarProveedores()]);
-  iniciarInicio(); iniciarMostrador(); iniciarReposicion(); iniciarRecepcion(); iniciarVentas(); iniciarLibro();
+  iniciarMostrador(); iniciarReposicion(); iniciarRecepcion(); iniciarVentas(); iniciarLibro();
   iniciarClientes(); iniciarProveedores(); iniciarCuentas(); iniciarAjustes();
   atajos();
   cargarClientes();
   actualizarBadgeRepo();
   avisarVencimientos().catch(e => console.warn('[gestion] aviso de vencimientos:', e));   // facturas de proveedores vencidas o que vencen esta semana (docs/gestion-v23.sql)
 
-  mostrarVista('inicio');   // siempre abre en Inicio
+  let inicial = 'mostrador';
+  try { const v = localStorage.getItem('danichap-vista'); if (VISTAS.includes(v)) inicial = v; } catch { /* modo privado */ }
+  mostrarVista(inicial);
 }
 
 iniciar();
