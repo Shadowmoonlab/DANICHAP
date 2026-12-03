@@ -2,7 +2,7 @@
 // el "Total de la factura" (subtotal sin IVA + IVA 21% + percepciones). Los costos de los renglones van SIN IVA
 // (son el costo del stock); el total con IVA es lo que se guarda en la compra (cuenta corriente y Libro diario).
 
-import { numeroAR } from './texto.js?v=55';
+import { numeroAR } from './texto.js?v=56';
 
 const IVA = 21;                 // %
 const MAX_PERCEPCIONES = 0.1;   // al reabrir una carga: más del 10% del subtotal ya no se toma como percepciones
