@@ -12,9 +12,10 @@ export const DISTRIBUIDORES = [
   { slug: 'fal',                archivo: 'fal',                activo: true,  nota: 'lista Excel de Dropbox (~1.600)' },
   { slug: 'delviso',            archivo: 'delviso',            activo: true,  nota: 'planilla de exelconphp.php (formulario EXCEL)' },
   { slug: 'distriferr',         archivo: 'distriferr',         activo: true,  nota: 'portal de clientes: /panel/csv/ si coincide con el panel, si no buscador por rubro y marca (~2.700), neto con descuento del cliente' },
-  { slug: 'primeraalternativa', archivo: 'primeraalternativa', activo: false, nota: 'clave rechazada: verificar usuario/clave con Daniel' },
+  { slug: 'primeraalternativa', archivo: 'primeraalternativa', activo: true,  nota: 'sitio Django: login con CSRF y lista de /lista/ (Excel/CSV o tabla HTML)' },
   { slug: 'tytsa',              archivo: 'tytsa',              activo: false, nota: 'login con reCAPTCHA: no se automatiza; pedir lista Excel e importarla' },
   { slug: 'plautopartes',       archivo: 'plautopartes',       activo: true,  nota: 'tienda RediRedi pública, sin login: API /inventory/storefront/v2/items (~410)' },
   { slug: 'cromosol',           archivo: 'cromosol',           activo: true,  nota: 'solo http (fetch común, sin navegador): login Spring + /api/products paginada (~187.000 aplicaciones → una fila por código), neto = priceNet', resumen: 'resumen-cromosol' },
   { slug: 'lidercar',           archivo: 'lidercar',           activo: true,  nota: 'app Angular con API JSON: Login/authenticate + Articulos/Buscar paginada (como PR)' },
+  { slug: 'rida',               archivo: 'rida',               activo: true,  nota: 'portal Todo Repuestos con API JSON: /api/portal/login + /catalogo (una respuesta, ~270 KB)', resumen: 'resumen-rida' },
 ];

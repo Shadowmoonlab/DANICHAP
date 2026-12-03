@@ -37,7 +37,7 @@ async function plan(modo, { runs = [], resumenes = [], fallas = [], env = {} } =
 test('completa (botón): todos los robots activos, con sus resúmenes de cuenta', async () => {
   const p = await plan('completa', { runs: ACTIVOS.map(d => run(d, 0.5)) });
   assert.deepEqual(p.robots.sort(), [...ACTIVOS].sort());
-  assert.deepEqual(p.resumenes.sort(), ['resumen-cromosol', 'resumen-distrisuper']);
+  assert.deepEqual(p.resumenes.sort(), ['resumen-cromosol', 'resumen-distrisuper', 'resumen-rida']);
 });
 
 test('programada (06:05): no repite los que cargaron bien en las últimas 3 horas', async () => {
@@ -60,7 +60,7 @@ test('reintento: solo los que no cargaron hoy; clave rechazada no se vuelve a pr
 
 test('respaldo (cron de GitHub atrasado): si todo cargó hoy y los resúmenes están, no corre nada', async () => {
   const p = await plan('respaldo', { runs: ACTIVOS.map(d => run(d, 2.5)),
-    resumenes: [{ proveedor: 'cromosol', fecha_lectura: hace(2.4) }, { proveedor: 'distrisuper', fecha_lectura: hace(2.4) }] });
+    resumenes: [{ proveedor: 'cromosol', fecha_lectura: hace(2.4) }, { proveedor: 'distrisuper', fecha_lectura: hace(2.4) }, { proveedor: 'rida', fecha_lectura: hace(2.4) }] });
   assert.deepEqual(p.lista, []);
 });
 
@@ -70,7 +70,7 @@ test('respaldo: la corrida de ayer a la tarde no cuenta como "ya cargó hoy"', a
 });
 
 test('resumen pendiente con el robot ya al día: entra solo el resumen (sin repetir el robot)', async () => {
-  const p = await plan('respaldo', { runs: ACTIVOS.map(d => run(d, 1)), resumenes: [{ proveedor: 'distrisuper', fecha_lectura: hace(1) }] });
+  const p = await plan('respaldo', { runs: ACTIVOS.map(d => run(d, 1)), resumenes: [{ proveedor: 'distrisuper', fecha_lectura: hace(1) }, { proveedor: 'rida', fecha_lectura: hace(1) }] });
   assert.deepEqual(p.lista, [{ slug: 'cromosol', archivo: 'cromosol', robot: false, resumen: 'resumen-cromosol' }]);
 });
 

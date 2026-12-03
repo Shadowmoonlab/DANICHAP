@@ -1,6 +1,6 @@
 // dev/prueba-robots.mjs — Prueba de carga de los robots contra la base LOCAL, antes de subir cambios.
-// Corre los 8 robots a la vez con volumen real (DM 32.370, Goicoechea 70.459, PR 28.620, Distrisuper 25.116,
-// Del Viso 11.859, Otero 6.000, Fal 1.612, Lidercar 3.000), con los sitios simulados (dev/mock-distribuidores.mjs):
+// Corre los 10 robots a la vez con volumen real (DM 32.370, Goicoechea 70.459, PR 28.620, Distrisuper 25.116,
+// Del Viso 11.859, Otero 6.000, Fal 1.612, Lidercar 3.000, RIDA 2.500, La Primera Alternativa 3.000), con los sitios simulados (dev/mock-distribuidores.mjs):
 // carga, actualización con todos los precios cambiados, una igual a la anterior (no debe escribir nada), lectura cortada,
 // la base que no contesta el primer conteo (se reintenta en la misma corrida), PR cortado por tiempo (guarda lo leído y
 // queda fallido) y Goicoechea colgado (el tope ROBOT_TIEMPO_MAX_S lo corta con ok=false y el motivo, nunca ok=null).
@@ -17,8 +17,8 @@ import { PORTS, PG_SUPERUSER } from './config.mjs';
 const RAIZ = fileURLToPath(new URL('..', import.meta.url));
 const ENV = `${RAIZ}.dev/supabase.env`;
 // Los robots activos con sitio simulado, a la vez, como en GitHub Actions
-const ROBOTS = ['dm', 'pr', 'goicoechea', 'distrisuper', 'otero', 'fal', 'delviso', 'lidercar'];
-const SLUG = { pr: 'prautopartes' };
+const ROBOTS = ['dm', 'pr', 'goicoechea', 'distrisuper', 'otero', 'fal', 'delviso', 'lidercar', 'rida', 'primeraalternativa'];
+const SLUG = { pr: 'prautopartes' };   // el resto: robot = slug
 const estricto = process.argv.includes('--estricto');
 
 if (!fs.existsSync(ENV)) {
@@ -71,7 +71,8 @@ function correr(robot, vuelta) {
       env: { ...process.env, PRUEBA_VUELTA: String(vuelta.ajuste), PRUEBA_CORTE: vuelta.corte ? '1' : '', ...vuelta.env, GOICOECHEA_USER: 'u', GOICOECHEA_PASSWORD: 'p',
              PR_USER: 'u', PR_PASSWORD: 'p', DISTRISUPER_USER: 'u', DISTRISUPER_PASSWORD: 'p', FAL_USER: 'u', FAL_PASSWORD: 'p',
              DM_EMAIL: 'u', DM_PASSWORD: 'p', OTERO_USER: 'u', OTERO_PASSWORD: 'p', DELVISO_USER: 'u', DELVISO_PASSWORD: 'p',
-             LIDERCAR_USER: 'u', LIDERCAR_PASSWORD: 'p' },
+             LIDERCAR_USER: 'u', LIDERCAR_PASSWORD: 'p', RIDA_USER: 'u', RIDA_PASSWORD: 'p',
+             PRIMERAALT_USER: 'u', PRIMERAALT_PASSWORD: 'p' },
     });
     let salida = '';
     hijo.stdout.on('data', d => { salida += d; });
@@ -102,7 +103,7 @@ const VUELTAS = [
     env: { PRUEBA_GUARDADO_LENTO: '300', ROBOT_TIEMPO_MAX_S: '4' },
     espera: async r => r.codigo === 0 && r.segundos > 4 && (await ultimoError(r.robot)) === '' },
 ];
-// "sin cambios": los 8 robots guardando a la vez no deben escribir casi nada en la base. Antes de gestion-v21b.sql cada
+// "sin cambios": los 10 robots guardando a la vez no deben escribir casi nada en la base. Antes de gestion-v21b.sql cada
 // corrida bloqueaba (y reescribía) todas las filas: ~150 MB de WAL acá, y en producción gastaba el cupo de disco del plan
 // gratis (corrida del 02/12 20:09: consultas de 10 a 100 s). Con --sin-v21b esta comprobación falla.
 // (Algo se escribe igual: la primera lectura de las filas recién cambiadas marca sus "hint bits" tras el checkpoint.

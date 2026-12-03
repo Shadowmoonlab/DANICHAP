@@ -105,6 +105,8 @@ jobs:
           PRIMERAALT_PASSWORD: ${{ secrets.PRIMERAALT_PASSWORD }}
           LIDERCAR_USER: ${{ secrets.LIDERCAR_USER }}
           LIDERCAR_PASSWORD: ${{ secrets.LIDERCAR_PASSWORD }}
+          RIDA_USER: ${{ secrets.RIDA_USER }}
+          RIDA_PASSWORD: ${{ secrets.RIDA_PASSWORD }}
           ROBOT_TIEMPO_MAX_S: ${{ matrix.d.resumen && '180' || '240' }}
           CORRIDA_LIMITE: ${{ needs.plan.outputs.limite }}
 
@@ -131,6 +133,8 @@ jobs:
           CROMOSOL_PASSWORD: ${{ secrets.CROMOSOL_PASSWORD }}
           DISTRISUPER_USER: ${{ secrets.DISTRISUPER_USER }}
           DISTRISUPER_PASSWORD: ${{ secrets.DISTRISUPER_PASSWORD }}
+          RIDA_USER: ${{ secrets.RIDA_USER }}
+          RIDA_PASSWORD: ${{ secrets.RIDA_PASSWORD }}
           ROBOT_TIEMPO_MAX_S: '90'   # propio: si el guardado del robot se estiró, el resumen igual tiene su minuto y medio
 
   # En repos públicos GitHub desactiva los workflows programados tras 60 días sin actividad.

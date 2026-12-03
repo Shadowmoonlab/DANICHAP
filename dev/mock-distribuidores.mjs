@@ -6,7 +6,7 @@ const XLSX = createRequire(import.meta.url)('../vendor/xlsx-0.20.3.full.min.js')
 const real = globalThis.fetch;
 const json = (o, h = {}) => new Response(JSON.stringify(o), { status: 200, headers: { 'Content-Type': 'application/json', ...h } });
 const html = (t, h = {}) => new Response(t, { status: 200, headers: { 'Content-Type': 'text/html', ...h } });
-const N = { goicoechea: 70_459, prPaginas: 795, distrisuper: 25_116, fal: 1_612, dm: 32_370, delviso: 11_859, oteroGrupos: 300, lidercarPaginas: 120 };
+const N = { goicoechea: 70_459, prPaginas: 795, distrisuper: 25_116, fal: 1_612, dm: 32_370, delviso: 11_859, oteroGrupos: 300, lidercarPaginas: 120, rida: 2_500, primeraalt: 3_000 };
 // Cada corrida cambia algunos precios, como pasa en la realidad
 const ajuste = Number(process.env.PRUEBA_VUELTA || 0);
 // PRUEBA_CORTE=1: el sitio devuelve solo el 30 % (página caída a mitad de camino): el robot no debe dar de baja el resto
@@ -71,6 +71,28 @@ globalThis.fetch = async (input, init = {}) => {
     return json({ items, totalPage: N.lidercarPaginas, currentPage: pagina });
   }
 
+  // RIDA / Todo Repuestos: login JSON → token; el catálogo viene entero en una respuesta
+  if (url === 'https://todorepuestosdistr.com/api/portal/login') {
+    const b = JSON.parse(init.body);
+    return b.email && b.password ? json({ token: 'rd', cliente: { id: 1, email: 'x', razon_social: 'x', saldo_cc: 0 } }) : new Response('{}', { status: 400 });
+  }
+  if (url === 'https://todorepuestosdistr.com/api/portal/catalogo') {
+    if (init.headers?.Authorization !== 'Bearer rd') return new Response('no', { status: 401 });
+    return json({ data: Array.from({ length: N.rida }, (_, i) => ({ codigo: `RD${i}`, descripcion: `BUJIA ${i}`, id: i, imagen: '/img/x.jpg', iva: 21,
+      marca: 'M', marca_id: 1, oem: '', precio: 1500 + i + ajuste, rubro: 'Encendido', stock: 5, unidad: 'u' })), lista_id: 1, listas: [{ id: 1, nombre: 'General' }] });
+  }
+
+  // La Primera Alternativa: login Django (CSRF en formulario + cookie) y /lista/ como tabla HTML
+  if (url.startsWith('https://www.laprimeraalternativa.com.ar/login/')) {
+    if ((init.method || 'GET') === 'GET') return html('<form><input type="hidden" name="csrfmiddlewaretoken" value="tk1"><input type="text" name="username"><input type="password" name="password"></form>', { 'Set-Cookie': 'csrftoken=c1; path=/' });
+    return String(init.body).includes('csrfmiddlewaretoken=tk1') && cookie.includes('csrftoken=c1') ? html('ok', { 'Set-Cookie': 'sessionid=pa1; path=/' }) : new Response('no', { status: 403 });
+  }
+  if (url === 'https://www.laprimeraalternativa.com.ar/lista/') {
+    let t = '<table><tr><th>Código</th><th>Descripción</th><th>Precio</th></tr>';
+    for (let i = 0; i < N.primeraalt; i++) t += `<tr><td>PA${i}</td><td>AMORTIGUADOR ${i}</td><td>${(4000 + i + ajuste).toLocaleString('es-AR')},00</td></tr>`;
+    return cookie.includes('sessionid=pa1') ? html(`${t}</table>`) : html('<input type="password" name="password">');
+  }
+
   if (url.startsWith('https://apidistri.distrisuper.com/api/auth/login')) return json({ access_token: 'ds' });
   if (url.startsWith('https://api-lupa.uc.r.appspot.com/lupa/')) {
     if (init.headers?.Authorization !== 'Bearer ds') return new Response('no', { status: 401 });
@@ -133,7 +155,7 @@ globalThis.fetch = async (input, init = {}) => {
   }
 
   // (la base local no cuenta: "distribuidor=eq.otero" en la URL del conteo no es el sitio de Otero)
-  if (!url.includes('/rest/v1/') && /goicoechea|distrisuper|appspot|autopartesfal|dropbox|prautopartes|dmcompras|otero|delviso|lidercar/.test(url)) {
+  if (!url.includes('/rest/v1/') && /goicoechea|distrisuper|appspot|autopartesfal|dropbox|prautopartes|dmcompras|otero|delviso|lidercar|todorepuestosdistr|laprimeraalternativa/.test(url)) {
     throw new Error(`Sitio sin simular en la prueba: ${url}`);
   }
   return real(input, init);
