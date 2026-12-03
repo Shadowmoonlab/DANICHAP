@@ -41,9 +41,15 @@ export function mirarReporte(html) {
   return { ...m, descarga, form };
 }
 
+/** Django: la URL lleva barra final; sin barra da 404. Se prueba primero con barra y, si no existe, sin barra. */
+export async function pedirReporte(s) {
+  const res = await s.pedir('/reporte_productos/');
+  return res.status === 404 ? s.pedir('/reporte_productos') : res;
+}
+
 /** Baja /reporte_productos: si no es un archivo, sigue el link o formulario de la página (hasta 2 pasos). */
 async function bajarReporte(s) {
-  let res = await s.pedir('/reporte_productos');
+  let res = await pedirReporte(s);
   for (let paso = 0; ; paso++) {
     const tipo = res.headers.get('content-type') ?? '';
     const nombre = /filename\*?=\s*(?:UTF-8'')?"?([^";]+)/i.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? '';

@@ -6,7 +6,7 @@ process.env.SUPABASE_URL ??= 'http://supabase.invalid';   // db.mjs las exige al
 process.env.SUPABASE_SERVICE_KEY ??= 'sin-uso';
 const { filasDe, traerCatalogo } = await import('../scrapers/rida.mjs');
 const { resumenDeCuenta } = await import('../scrapers/resumen-rida.mjs');
-const { camposDeLogin, mirarLista, mirarReporte } = await import('../scrapers/primeraalternativa.mjs');
+const { camposDeLogin, mirarLista, mirarReporte, pedirReporte } = await import('../scrapers/primeraalternativa.mjs');
 const { DISTRIBUIDORES } = await import('../scrapers/distribuidores.mjs');
 
 test('RIDA filasDe: precio = lista = neto, imagen relativa a URL absoluta', () => {
@@ -93,4 +93,14 @@ test('Primera Alternativa mirarReporte: link de descarga por palabra clave, form
   const f = mirarReporte('<form method="post" action="/reporte_productos"><input type="hidden" name="csrfmiddlewaretoken" value="T"><input type="hidden" name="formato" value="csv"><input type="submit" name="ok"></form>').form;
   assert.deepEqual(f, { accion: '/reporte_productos', metodo: 'POST', campos: { csrfmiddlewaretoken: 'T', formato: 'csv' } });
   assert.equal(mirarReporte('<form><input type="password" name="p"></form>').form, undefined);
+});
+
+test('Primera Alternativa pedirReporte: prueba primero con barra final y, si da 404, sin barra', async () => {
+  const sesion = estados => { const pedidos = []; return { pedidos, pedir: async ruta => { pedidos.push(ruta); return { status: estados[ruta] ?? 404 }; } }; };
+  const a = sesion({ '/reporte_productos/': 200 });
+  assert.equal((await pedirReporte(a)).status, 200);
+  assert.deepEqual(a.pedidos, ['/reporte_productos/']);
+  const b = sesion({ '/reporte_productos': 200 });
+  assert.equal((await pedirReporte(b)).status, 200);
+  assert.deepEqual(b.pedidos, ['/reporte_productos/', '/reporte_productos']);
 });
